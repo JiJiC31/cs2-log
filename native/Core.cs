@@ -8,6 +8,7 @@ using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -2614,6 +2615,682 @@ namespace PWAStats
         }
     }
 
+    public class HardwareInfo
+    {
+        public string cpu_full { get; set; }
+        public string cpu_short { get; set; }
+        public string board_vendor { get; set; }
+        public string board_product { get; set; }
+        public string board_short { get; set; }
+        public string board_summary { get; set; }
+        public string bios_version { get; set; }
+        public string bios_date { get; set; }
+        public string bios_summary { get; set; }
+        public int os_build_num { get; set; }
+        public int os_ubr { get; set; }
+        public string os_display_ver { get; set; }
+        public string os_build { get; set; }
+        public string os_short { get; set; }
+        public string os_full { get; set; }
+        public int ram_total_gb { get; set; }
+        public int ram_sticks { get; set; }
+        public string ram_type { get; set; }
+        public int ram_speed_mts { get; set; }
+        public string ram_part { get; set; }
+        public string ram_full { get; set; }
+        public string ram_short { get; set; }
+        public string monitor_model { get; set; }
+        public int monitor_w { get; set; }
+        public int monitor_h { get; set; }
+        public int monitor_hz { get; set; }
+        public string monitor_full { get; set; }
+        public string monitor_short { get; set; }
+        public double read_ms { get; set; }
+
+        public string BuildSignatureLine()
+        {
+            List<string> parts = new List<string>();
+            if (!string.IsNullOrEmpty(cpu_short))
+            {
+                string c = cpu_short;
+                if (c.StartsWith("AMD ", StringComparison.OrdinalIgnoreCase)) c = c.Substring(4).Trim();
+                else if (c.StartsWith("Intel(R) Core(TM) ", StringComparison.OrdinalIgnoreCase)) c = c.Substring(18).Trim();
+                else if (c.StartsWith("Intel Core ", StringComparison.OrdinalIgnoreCase)) c = c.Substring(11).Trim();
+                else if (c.StartsWith("Intel ", StringComparison.OrdinalIgnoreCase)) c = c.Substring(6).Trim();
+                if (!string.IsNullOrEmpty(c)) parts.Add(c);
+            }
+            if (!string.IsNullOrEmpty(ram_short)) parts.Add(ram_short);
+            if (!string.IsNullOrEmpty(monitor_short)) parts.Add(monitor_short);
+            if (!string.IsNullOrEmpty(os_short)) parts.Add(os_short);
+            return string.Join(" · ", parts.ToArray());
+        }
+    }
+
+    public class HardwareFingerprint
+    {
+        public string cpu { get; set; }
+        public string bios { get; set; }
+        public string ram { get; set; }
+        public string os { get; set; }
+    }
+
+    public class HardwareChange
+    {
+        public string summary { get; set; }
+        public List<string> diffs { get; set; }
+        public string suggested_title { get; set; }
+        public string suggested_category { get; set; }
+        public string suggested_note { get; set; }
+        public string new_fp_json { get; set; }
+
+        public HardwareChange()
+        {
+            diffs = new List<string>();
+        }
+    }
+
+    public static class SystemHardwareReader
+    {
+        private const uint RSMB_SIGNATURE = 0x52534D42;
+        private const int ENUM_CURRENT_SETTINGS = -1;
+        private const int DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x1;
+        private const int DISPLAY_DEVICE_PRIMARY_DEVICE = 0x4;
+
+        private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+        private static readonly Regex SpaceCollapseRe = new Regex(@"\s+", RegexOptions.Compiled);
+        private static readonly Regex CpuTrimTailRe = new Regex(@"\s+(?:\d+-Core\s+Processor|CPU\s+@\s+.*|with\s+Radeon.*|APU\s+.*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint GetSystemFirmwareTable(uint firmwareTableProviderSignature, uint firmwareTableID, IntPtr pFirmwareTableBuffer, uint bufferSize);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DISPLAY_DEVICE
+        {
+            public int cb;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string DeviceName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string DeviceString;
+            public int StateFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string DeviceID;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string DeviceKey;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DEVMODE
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string dmDeviceName;
+            public short dmSpecVersion;
+            public short dmDriverVersion;
+            public short dmSize;
+            public short dmDriverExtra;
+            public int dmFields;
+            public int dmPositionX;
+            public int dmPositionY;
+            public int dmDisplayOrientation;
+            public int dmDisplayFixedOutput;
+            public short dmColor;
+            public short dmDuplex;
+            public short dmYResolution;
+            public short dmTTOption;
+            public short dmCollate;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string dmFormName;
+            public short dmLogPixels;
+            public int dmBitsPerPel;
+            public int dmPelsWidth;
+            public int dmPelsHeight;
+            public int dmDisplayFlags;
+            public int dmDisplayFrequency;
+            public int dmICMMethod;
+            public int dmICMIntent;
+            public int dmMediaType;
+            public int dmDitherType;
+            public int dmReserved1;
+            public int dmReserved2;
+            public int dmPanningWidth;
+            public int dmPanningHeight;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum, ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool EnumDisplaySettingsEx(string lpszDeviceName, int iModeNum, ref DEVMODE lpDevMode, int dwFlags);
+
+        private static string ReadRegString(RegistryKey root, string subkey, string name)
+        {
+            try
+            {
+                using (RegistryKey key = root.OpenSubKey(subkey))
+                {
+                    if (key == null) return "";
+                    object val = key.GetValue(name);
+                    if (val == null) return "";
+                    return val.ToString().Trim();
+                }
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static int ReadRegInt(RegistryKey root, string subkey, string name)
+        {
+            try
+            {
+                using (RegistryKey key = root.OpenSubKey(subkey))
+                {
+                    if (key == null) return 0;
+                    object val = key.GetValue(name);
+                    if (val == null) return 0;
+                    if (val is int) return (int)val;
+                    int parsed;
+                    if (int.TryParse(val.ToString().Trim(), NumberStyles.Integer, Inv, out parsed)) return parsed;
+                    return 0;
+                }
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
+        public static HardwareInfo ReadOnce()
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            HardwareInfo hw = new HardwareInfo();
+            ReadCpu(hw);
+            ReadBoardAndBios(hw);
+            ReadOs(hw);
+            ReadMemorySmbios(hw);
+            ReadPrimaryMonitor(hw);
+            sw.Stop();
+            hw.read_ms = Math.Round(sw.Elapsed.TotalMilliseconds, 2, MidpointRounding.AwayFromZero);
+            return hw;
+        }
+
+        public static HardwareFingerprint BuildFingerprint(HardwareInfo hw)
+        {
+            HardwareFingerprint fp = new HardwareFingerprint();
+            if (hw == null) return fp;
+            fp.cpu = (hw.cpu_short ?? "").Trim();
+            fp.bios = (hw.bios_version ?? "").Trim();
+            fp.ram = (hw.ram_short ?? "").Trim();
+            fp.os = (hw.os_build ?? "").Trim();
+            return fp;
+        }
+
+        private static void ReadCpu(HardwareInfo hw)
+        {
+            try
+            {
+                string raw = ReadRegString(Registry.LocalMachine, @"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString");
+                raw = SpaceCollapseRe.Replace(raw, " ").Trim();
+                hw.cpu_full = raw;
+                string shortName = CpuTrimTailRe.Replace(raw, "").Trim();
+                shortName = SpaceCollapseRe.Replace(shortName, " ").Trim();
+                hw.cpu_short = string.IsNullOrEmpty(shortName) ? raw : shortName;
+            }
+            catch
+            {
+                hw.cpu_full = "";
+                hw.cpu_short = "";
+            }
+        }
+
+        private static string ShortenVendor(string vendor)
+        {
+            if (string.IsNullOrEmpty(vendor)) return "";
+            if (vendor.IndexOf("Micro-Star International", StringComparison.OrdinalIgnoreCase) >= 0) return "MSI";
+            if (vendor.IndexOf("ASUSTeK COMPUTER", StringComparison.OrdinalIgnoreCase) >= 0) return "ASUS";
+            if (vendor.IndexOf("Gigabyte Technology", StringComparison.OrdinalIgnoreCase) >= 0) return "Gigabyte";
+            if (vendor.IndexOf("ASRock", StringComparison.OrdinalIgnoreCase) >= 0) return "ASRock";
+            if (vendor.IndexOf("Colorful", StringComparison.OrdinalIgnoreCase) >= 0) return "Colorful";
+            if (vendor.IndexOf("Hewlett-Packard", StringComparison.OrdinalIgnoreCase) >= 0) return "HP";
+            if (vendor.IndexOf("Dell Inc.", StringComparison.OrdinalIgnoreCase) >= 0) return "Dell";
+            if (vendor.IndexOf("LENOVO", StringComparison.OrdinalIgnoreCase) >= 0) return "Lenovo";
+            return vendor.Trim();
+        }
+
+        private static void ReadBoardAndBios(HardwareInfo hw)
+        {
+            const string biosKey = @"HARDWARE\DESCRIPTION\System\BIOS";
+            try
+            {
+                string rawVendor = ReadRegString(Registry.LocalMachine, biosKey, "BaseBoardManufacturer");
+                string product = ReadRegString(Registry.LocalMachine, biosKey, "BaseBoardProduct");
+                string biosVer = ReadRegString(Registry.LocalMachine, biosKey, "BIOSVersion");
+                string biosDate = ReadRegString(Registry.LocalMachine, biosKey, "BIOSReleaseDate");
+
+                string vendor = ShortenVendor(rawVendor);
+                hw.board_vendor = vendor;
+                hw.board_product = product;
+                hw.bios_version = biosVer;
+                hw.bios_date = biosDate;
+
+                string fullBoard = "";
+                if (!string.IsNullOrEmpty(vendor) && !string.IsNullOrEmpty(product))
+                {
+                    if (product.StartsWith(vendor, StringComparison.OrdinalIgnoreCase)) fullBoard = product;
+                    else fullBoard = vendor + " " + product;
+                }
+                else
+                {
+                    fullBoard = !string.IsNullOrEmpty(product) ? product : vendor;
+                }
+                hw.board_summary = fullBoard;
+
+                string boardShort = fullBoard;
+                int parenIdx = boardShort.LastIndexOf(" (", StringComparison.Ordinal);
+                if (parenIdx > 0 && boardShort.EndsWith(")", StringComparison.Ordinal))
+                {
+                    boardShort = boardShort.Substring(0, parenIdx).Trim();
+                }
+                hw.board_short = boardShort;
+
+                if (!string.IsNullOrEmpty(biosVer) && !string.IsNullOrEmpty(biosDate))
+                    hw.bios_summary = biosVer + " (" + biosDate + ")";
+                else
+                    hw.bios_summary = !string.IsNullOrEmpty(biosVer) ? biosVer : biosDate;
+            }
+            catch
+            {
+                hw.board_summary = "";
+                hw.board_short = "";
+                hw.bios_summary = "";
+            }
+        }
+
+        private static void ReadOs(HardwareInfo hw)
+        {
+            const string cvKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+            try
+            {
+                int build = ReadRegInt(Registry.LocalMachine, cvKey, "CurrentBuild");
+                if (build <= 0) build = ReadRegInt(Registry.LocalMachine, cvKey, "CurrentBuildNumber");
+                int ubr = ReadRegInt(Registry.LocalMachine, cvKey, "UBR");
+                string displayVer = ReadRegString(Registry.LocalMachine, cvKey, "DisplayVersion");
+                if (string.IsNullOrEmpty(displayVer)) displayVer = ReadRegString(Registry.LocalMachine, cvKey, "ReleaseId");
+
+                hw.os_build_num = build;
+                hw.os_ubr = ubr;
+                hw.os_display_ver = displayVer;
+                hw.os_build = ubr > 0
+                    ? (build.ToString(Inv) + "." + ubr.ToString(Inv))
+                    : (build > 0 ? build.ToString(Inv) : "");
+
+                string osName = build >= 22000 ? "Windows 11" : "Windows 10";
+                string osShortName = build >= 22000 ? "Win11" : "Win10";
+
+                hw.os_short = !string.IsNullOrEmpty(displayVer) ? (osShortName + " " + displayVer) : osShortName;
+
+                string full = !string.IsNullOrEmpty(displayVer) ? (osName + " " + displayVer) : osName;
+                if (!string.IsNullOrEmpty(hw.os_build)) full += " (" + hw.os_build + ")";
+                hw.os_full = full;
+            }
+            catch
+            {
+                hw.os_build = "";
+                hw.os_short = "";
+                hw.os_full = "";
+            }
+        }
+
+        private static string GetSmbiosString(List<string> strings, int index1Based)
+        {
+            if (index1Based <= 0 || strings == null || index1Based > strings.Count) return "";
+            return (strings[index1Based - 1] ?? "").Trim();
+        }
+
+        private static string MapMemoryType(byte code)
+        {
+            switch (code)
+            {
+                case 0x18: return "DDR3";
+                case 0x1A: return "DDR4";
+                case 0x1E: return "LPDDR4";
+                case 0x22: return "DDR5";
+                case 0x23: return "LPDDR5";
+                default: return "";
+            }
+        }
+
+        private static void ReadMemorySmbios(HardwareInfo hw)
+        {
+            IntPtr ptr = IntPtr.Zero;
+            try
+            {
+                uint size = GetSystemFirmwareTable(RSMB_SIGNATURE, 0, IntPtr.Zero, 0);
+                if (size < 8 || size > 4 * 1024 * 1024) return;
+
+                ptr = Marshal.AllocHGlobal((int)size);
+                uint written = GetSystemFirmwareTable(RSMB_SIGNATURE, 0, ptr, size);
+                if (written < 8) return;
+
+                byte[] buf = new byte[written];
+                Marshal.Copy(ptr, buf, 0, (int)written);
+
+                uint tableLen = BitConverter.ToUInt32(buf, 4);
+                int endPos = (int)Math.Min((long)buf.Length, 8L + (long)tableLen);
+
+                double totalMb = 0.0;
+                int sticks = 0;
+                List<int> stickGbs = new List<int>();
+                string memType = "";
+                uint effSpeed = 0;
+                List<string> parts = new List<string>();
+                HashSet<string> partSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                int pos = 8;
+                while (pos + 4 <= endPos)
+                {
+                    byte type = buf[pos];
+                    int len = buf[pos + 1];
+                    if (len < 4 || pos + len > endPos) break;
+
+                    int strStart = pos + len;
+                    List<string> strings = null;
+                    if (type == 17) strings = new List<string>();
+
+                    int scan = strStart;
+                    if (scan + 1 < endPos && buf[scan] == 0 && buf[scan + 1] == 0)
+                    {
+                        scan += 2;
+                    }
+                    else
+                    {
+                        while (scan < endPos)
+                        {
+                            int sBegin = scan;
+                            while (scan < endPos && buf[scan] != 0) scan++;
+                            if (strings != null && scan > sBegin)
+                            {
+                                strings.Add(Encoding.ASCII.GetString(buf, sBegin, scan - sBegin));
+                            }
+                            else if (strings != null)
+                            {
+                                strings.Add("");
+                            }
+                            scan++;
+                            if (scan < endPos && buf[scan] == 0)
+                            {
+                                scan++;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (type == 17 && len >= 0x17)
+                    {
+                        ushort sizeRaw = BitConverter.ToUInt16(buf, pos + 0x0C);
+                        if (sizeRaw != 0 && sizeRaw != 0xFFFF)
+                        {
+                            double mb = 0.0;
+                            if (sizeRaw == 0x7FFF && len >= 0x20)
+                            {
+                                mb = (double)(BitConverter.ToUInt32(buf, pos + 0x1C) & 0x7FFFFFFFU);
+                            }
+                            else if ((sizeRaw & 0x8000) != 0)
+                            {
+                                mb = (sizeRaw & 0x7FFF) / 1024.0;
+                            }
+                            else
+                            {
+                                mb = (double)sizeRaw;
+                            }
+
+                            if (mb > 0.0)
+                            {
+                                sticks++;
+                                totalMb += mb;
+                                int sGb = (int)Math.Round(mb / 1024.0, 0, MidpointRounding.AwayFromZero);
+                                stickGbs.Add(sGb);
+
+                                if (string.IsNullOrEmpty(memType))
+                                {
+                                    memType = MapMemoryType(buf[pos + 0x12]);
+                                }
+
+                                uint rated = BitConverter.ToUInt16(buf, pos + 0x15);
+                                if (rated == 0xFFFF && len >= 0x58)
+                                {
+                                    rated = BitConverter.ToUInt32(buf, pos + 0x54);
+                                }
+                                uint cfg = 0;
+                                if (len >= 0x22)
+                                {
+                                    cfg = BitConverter.ToUInt16(buf, pos + 0x20);
+                                    if (cfg == 0xFFFF && len >= 0x5C)
+                                    {
+                                        cfg = BitConverter.ToUInt32(buf, pos + 0x58);
+                                    }
+                                }
+                                uint curSpeed = cfg > 0 ? cfg : rated;
+                                if (curSpeed > 0 && effSpeed == 0) effSpeed = curSpeed;
+
+                                if (len > 0x1A)
+                                {
+                                    string pn = GetSmbiosString(strings, buf[pos + 0x1A]);
+                                    if (!string.IsNullOrEmpty(pn) &&
+                                        !string.Equals(pn, "Unknown", StringComparison.OrdinalIgnoreCase) &&
+                                        !string.Equals(pn, "Not Specified", StringComparison.OrdinalIgnoreCase) &&
+                                        !string.Equals(pn, "None", StringComparison.OrdinalIgnoreCase) &&
+                                        partSeen.Add(pn))
+                                    {
+                                        parts.Add(pn);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    pos = scan;
+                }
+
+                if (sticks > 0 && totalMb > 0)
+                {
+                    int totalGb = (int)Math.Round(totalMb / 1024.0, 0, MidpointRounding.AwayFromZero);
+                    hw.ram_total_gb = totalGb;
+                    hw.ram_sticks = sticks;
+                    hw.ram_type = memType;
+                    hw.ram_speed_mts = (int)effSpeed;
+                    hw.ram_part = string.Join(" / ", parts.ToArray());
+
+                    string full = totalGb.ToString(Inv) + " GB";
+                    if (sticks > 1)
+                    {
+                        bool uniform = true;
+                        for (int i = 1; i < stickGbs.Count; i++)
+                        {
+                            if (stickGbs[i] != stickGbs[0]) { uniform = false; break; }
+                        }
+                        if (uniform && stickGbs[0] > 0)
+                        {
+                            full += string.Format(Inv, " ({0}×{1} GB)", sticks, stickGbs[0]);
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(memType)) full += " " + memType;
+                    if (effSpeed > 0) full += " · " + effSpeed.ToString(Inv) + " MT/s";
+                    hw.ram_full = full;
+
+                    string sh = totalGb.ToString(Inv) + "GB";
+                    if (!string.IsNullOrEmpty(memType)) sh += " " + memType;
+                    if (effSpeed > 0) sh += " " + effSpeed.ToString(Inv);
+                    hw.ram_short = sh;
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                if (ptr != IntPtr.Zero) Marshal.FreeHGlobal(ptr);
+            }
+        }
+
+        private static string ParseMonitorNameFromEdid(byte[] edid)
+        {
+            if (edid == null || edid.Length < 126) return "";
+            int[] offsets = new int[] { 54, 72, 90, 108 };
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                int off = offsets[i];
+                if (off + 18 > edid.Length) continue;
+                if (edid[off] == 0x00 && edid[off + 1] == 0x00 && edid[off + 2] == 0x00 &&
+                    edid[off + 3] == 0xFC && edid[off + 4] == 0x00)
+                {
+                    int end = off + 18;
+                    int sStart = off + 5;
+                    int sLen = 0;
+                    while (sStart + sLen < end)
+                    {
+                        byte b = edid[sStart + sLen];
+                        if (b == 0x0A || b == 0x00) break;
+                        sLen++;
+                    }
+                    if (sLen > 0)
+                    {
+                        return Encoding.ASCII.GetString(edid, sStart, sLen).Trim();
+                    }
+                }
+            }
+            return "";
+        }
+
+        private static string LookupMonitorModelByHwId(string hwId)
+        {
+            if (string.IsNullOrEmpty(hwId)) return "";
+            try
+            {
+                using (RegistryKey baseKey = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\DISPLAY\" + hwId))
+                {
+                    if (baseKey == null) return "";
+                    string[] subNames = baseKey.GetSubKeyNames();
+                    for (int i = 0; i < subNames.Length; i++)
+                    {
+                        using (RegistryKey dp = baseKey.OpenSubKey(subNames[i] + @"\Device Parameters"))
+                        {
+                            if (dp == null) continue;
+                            byte[] edid = dp.GetValue("EDID") as byte[];
+                            if (edid == null || edid.Length < 126) continue;
+                            string model = ParseMonitorNameFromEdid(edid);
+                            if (!string.IsNullOrEmpty(model)) return model;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return "";
+        }
+
+        private static void ReadPrimaryMonitor(HardwareInfo hw)
+        {
+            try
+            {
+                string primaryAdapter = null;
+                string firstAttached = null;
+                int devSize = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+
+                for (uint i = 0; i < 32; i++)
+                {
+                    DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                    dd.cb = devSize;
+                    if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+                    if ((dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0)
+                    {
+                        primaryAdapter = dd.DeviceName;
+                        break;
+                    }
+                    if (firstAttached == null && (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0)
+                    {
+                        firstAttached = dd.DeviceName;
+                    }
+                }
+                if (string.IsNullOrEmpty(primaryAdapter)) primaryAdapter = firstAttached;
+
+                DEVMODE dm = new DEVMODE();
+                dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+                bool gotMode = EnumDisplaySettingsEx(primaryAdapter, ENUM_CURRENT_SETTINGS, ref dm, 0);
+                if (!gotMode && !string.IsNullOrEmpty(primaryAdapter))
+                {
+                    gotMode = EnumDisplaySettingsEx(null, ENUM_CURRENT_SETTINGS, ref dm, 0);
+                }
+
+                if (gotMode)
+                {
+                    hw.monitor_w = dm.dmPelsWidth;
+                    hw.monitor_h = dm.dmPelsHeight;
+                    hw.monitor_hz = dm.dmDisplayFrequency;
+                }
+
+                string hwId = "";
+                if (!string.IsNullOrEmpty(primaryAdapter))
+                {
+                    for (uint j = 0; j < 16; j++)
+                    {
+                        DISPLAY_DEVICE mon = new DISPLAY_DEVICE();
+                        mon.cb = devSize;
+                        if (!EnumDisplayDevices(primaryAdapter, j, ref mon, 0)) break;
+                        string devId = mon.DeviceID ?? "";
+                        if (!string.IsNullOrEmpty(devId))
+                        {
+                            string[] segs = devId.Split(new char[] { '\\', '#' }, StringSplitOptions.RemoveEmptyEntries);
+                            if (segs.Length >= 2)
+                            {
+                                string candidate = segs[1];
+                                string model = LookupMonitorModelByHwId(candidate);
+                                if (!string.IsNullOrEmpty(model))
+                                {
+                                    hw.monitor_model = model;
+                                    hwId = candidate;
+                                    break;
+                                }
+                                if (string.IsNullOrEmpty(hwId)) hwId = candidate;
+                            }
+                        }
+                    }
+                }
+
+                string resFull = (hw.monitor_w > 0 && hw.monitor_h > 0)
+                    ? string.Format(Inv, "{0}×{1}", hw.monitor_w, hw.monitor_h)
+                    : "";
+                string modeFull = resFull;
+                if (hw.monitor_hz > 0)
+                {
+                    modeFull = string.IsNullOrEmpty(modeFull)
+                        ? (hw.monitor_hz.ToString(Inv) + " Hz")
+                        : (modeFull + " @ " + hw.monitor_hz.ToString(Inv) + " Hz");
+                }
+
+                if (!string.IsNullOrEmpty(hw.monitor_model) && !string.IsNullOrEmpty(modeFull))
+                    hw.monitor_full = hw.monitor_model + " · " + modeFull;
+                else
+                    hw.monitor_full = !string.IsNullOrEmpty(hw.monitor_model) ? hw.monitor_model : modeFull;
+
+                string resShort = resFull;
+                if (hw.monitor_w == 1920 && hw.monitor_h == 1080) resShort = "1080p";
+                else if (hw.monitor_w == 2560 && hw.monitor_h == 1440) resShort = "2K";
+                else if (hw.monitor_w == 3840 && hw.monitor_h == 2160) resShort = "4K";
+
+                List<string> sp = new List<string>();
+                if (!string.IsNullOrEmpty(hw.monitor_model)) sp.Add(hw.monitor_model);
+                if (!string.IsNullOrEmpty(resShort)) sp.Add(resShort);
+                if (hw.monitor_hz > 0) sp.Add(hw.monitor_hz.ToString(Inv) + "Hz");
+                hw.monitor_short = string.Join(" ", sp.ToArray());
+            }
+            catch
+            {
+            }
+        }
+    }
+
     public class AppCore
     {
         public readonly StatsStore Store;
@@ -2622,11 +3299,131 @@ namespace PWAStats
         public string LogDir;
         public string LogSource = "unconfigured";
         public SyncSummary LastSync = new SyncSummary();
+        public HardwareInfo Hardware;
+        public HardwareChange PendingHardwareChange;
 
         public AppCore(string statePath)
         {
             Store = new StatsStore(statePath);
+            Hardware = SystemHardwareReader.ReadOnce();
+            InitHardwareFingerprint();
             InitLogDir();
+        }
+
+        private void InitHardwareFingerprint()
+        {
+            try
+            {
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                HardwareFingerprint cur = SystemHardwareReader.BuildFingerprint(Hardware);
+                string curJson = ser.Serialize(cur);
+
+                string prevJson = Store.GetSetting("last_hw_fp", null);
+                if (string.IsNullOrEmpty(prevJson))
+                {
+                    Store.SetSetting("last_hw_fp", curJson);
+                    PendingHardwareChange = null;
+                    return;
+                }
+
+                HardwareFingerprint prev = ser.Deserialize<HardwareFingerprint>(prevJson);
+                if (prev == null)
+                {
+                    Store.SetSetting("last_hw_fp", curJson);
+                    PendingHardwareChange = null;
+                    return;
+                }
+
+                List<string> diffs = new List<string>();
+                bool hwChanged = false;
+                bool osChanged = false;
+                string singleTitle = null;
+
+                string pCpu = (prev.cpu ?? "").Trim();
+                string cCpu = (cur.cpu ?? "").Trim();
+                if (!string.Equals(pCpu, cCpu, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(cCpu))
+                {
+                    diffs.Add("CPU: " + (string.IsNullOrEmpty(pCpu) ? "未知" : pCpu) + " → " + cCpu);
+                    hwChanged = true;
+                    singleTitle = "更换 CPU";
+                }
+
+                string pRam = (prev.ram ?? "").Trim();
+                string cRam = (cur.ram ?? "").Trim();
+                if (!string.Equals(pRam, cRam, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(cRam))
+                {
+                    diffs.Add("内存: " + (string.IsNullOrEmpty(pRam) ? "未知" : pRam) + " → " + cRam);
+                    hwChanged = true;
+                    singleTitle = "调整内存配置";
+                }
+
+                string pBios = (prev.bios ?? "").Trim();
+                string cBios = (cur.bios ?? "").Trim();
+                if (!string.Equals(pBios, cBios, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(cBios))
+                {
+                    diffs.Add("BIOS: " + (string.IsNullOrEmpty(pBios) ? "未知" : pBios) + " → " + cBios);
+                    hwChanged = true;
+                    singleTitle = "BIOS 更新至 " + cBios;
+                }
+
+                string pOs = (prev.os ?? "").Trim();
+                string cOs = (cur.os ?? "").Trim();
+                if (!string.Equals(pOs, cOs, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(cOs))
+                {
+                    diffs.Add("系统: " + (string.IsNullOrEmpty(pOs) ? "未知" : pOs) + " → " + cOs);
+                    osChanged = true;
+                    singleTitle = "系统更新至 " + cOs;
+                }
+
+                if (diffs.Count == 0)
+                {
+                    PendingHardwareChange = null;
+                    return;
+                }
+
+                HardwareChange ch = new HardwareChange();
+                ch.diffs = diffs;
+                ch.summary = string.Join("；", diffs.ToArray());
+                ch.suggested_category = hwChanged ? "硬件" : (osChanged ? "系统" : "其他");
+                ch.suggested_title = (diffs.Count == 1 && !string.IsNullOrEmpty(singleTitle)) ? singleTitle : "主机配置变更";
+                ch.suggested_note = "自动检测：" + ch.summary;
+                ch.new_fp_json = curJson;
+                PendingHardwareChange = ch;
+            }
+            catch
+            {
+                PendingHardwareChange = null;
+            }
+        }
+
+        public Milestone AcceptHardwareChangeAsMilestone()
+        {
+            lock (_lock)
+            {
+                if (PendingHardwareChange == null) return null;
+                HardwareChange ch = PendingHardwareChange;
+                string ts = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                Milestone ms = Store.AddMilestone(ts, ch.suggested_title, ch.suggested_category, ch.suggested_note);
+                if (!string.IsNullOrEmpty(ch.new_fp_json))
+                {
+                    Store.SetSetting("last_hw_fp", ch.new_fp_json);
+                }
+                PendingHardwareChange = null;
+                return ms;
+            }
+        }
+
+        public void DismissHardwareChange()
+        {
+            lock (_lock)
+            {
+                if (PendingHardwareChange == null) return;
+                if (!string.IsNullOrEmpty(PendingHardwareChange.new_fp_json))
+                {
+                    Store.SetSetting("last_hw_fp", PendingHardwareChange.new_fp_json);
+                }
+                PendingHardwareChange = null;
+            }
         }
 
         private void InitLogDir()
@@ -3017,6 +3814,11 @@ namespace PWAStats
 
         public static string BuildAiPrompt(MatchRecord m)
         {
+            return BuildAiPrompt(m, null);
+        }
+
+        public static string BuildAiPrompt(MatchRecord m, HardwareInfo hw)
+        {
             if (m == null) return "";
             int? gap = (m.p1_fps > 0 && m.p01_fps_est.HasValue)
                 ? (int?)Math.Round(m.p1_fps - m.p01_fps_est.Value, 0, MidpointRounding.AwayFromZero)
@@ -3117,6 +3919,27 @@ namespace PWAStats
             lines.Add("- DX11 显示交换链：" + (string.IsNullOrEmpty(m.swapchain_mode) ? "-" : m.swapchain_mode));
             lines.Add("- 启动时可用虚拟内存：" + (m.pagefile_free_mb.HasValue ? (m.pagefile_free_mb.Value.ToString(Inv) + " MB") : "-"));
             lines.Add("- 启动项：" + (string.IsNullOrEmpty(m.cmdline) ? "-" : m.cmdline));
+            if (hw != null)
+            {
+                lines.Add("");
+                lines.Add("## 当前主机配置（供参考，非历史局快照）");
+                if (!string.IsNullOrEmpty(hw.cpu_full) || !string.IsNullOrEmpty(hw.cpu_short))
+                    lines.Add("- 处理器：" + (!string.IsNullOrEmpty(hw.cpu_full) ? hw.cpu_full : hw.cpu_short));
+                if (!string.IsNullOrEmpty(hw.board_summary) || !string.IsNullOrEmpty(hw.bios_summary))
+                    lines.Add(string.Format(Inv, "- 主板与 BIOS：{0} / BIOS {1}",
+                        string.IsNullOrEmpty(hw.board_summary) ? "-" : hw.board_summary,
+                        string.IsNullOrEmpty(hw.bios_summary) ? "-" : hw.bios_summary));
+                if (!string.IsNullOrEmpty(hw.ram_full))
+                {
+                    string memLine = "- 内存：" + hw.ram_full;
+                    if (!string.IsNullOrEmpty(hw.ram_part)) memLine += "（模组 " + hw.ram_part + "）";
+                    lines.Add(memLine);
+                }
+                if (!string.IsNullOrEmpty(hw.os_full))
+                    lines.Add("- 操作系统：" + hw.os_full);
+                if (!string.IsNullOrEmpty(hw.monitor_full))
+                    lines.Add("- 主显示器：" + hw.monitor_full);
+            }
             lines.Add("");
             lines.Add("## 核心帧数指标");
             lines.Add(string.Format(Inv, "- 平均帧 (Avg FPS)：{0}（平均帧时间 {1} ms）", FmtNum(m.avg_fps, 1), FmtNum(m.frame_avg_ms, 2)));
@@ -3167,10 +3990,28 @@ namespace PWAStats
 
         public static void ExportMatchPng(MatchRecord m, string outputPath)
         {
-            ExportMatchPng(m, outputPath, false);
+            ExportMatchPng(m, outputPath, false, null);
         }
 
         public static void ExportMatchPng(MatchRecord m, string outputPath, bool isLight)
+        {
+            ExportMatchPng(m, outputPath, isLight, null);
+        }
+
+        private static bool IsRecentMatch(MatchRecord m)
+        {
+            if (m == null || string.IsNullOrEmpty(m.ended_at)) return false;
+            DateTime ended;
+            if (!DateTime.TryParseExact(m.ended_at, "yyyy-MM-dd HH:mm:ss", Inv, DateTimeStyles.None, out ended) &&
+                !DateTime.TryParse(m.ended_at, Inv, DateTimeStyles.None, out ended))
+            {
+                return false;
+            }
+            double days = (DateTime.Now - ended).TotalDays;
+            return days <= 7.0 && days >= -2.0;
+        }
+
+        public static void ExportMatchPng(MatchRecord m, string outputPath, bool isLight, HardwareInfo hw)
         {
             if (m == null) throw new ArgumentNullException("m");
             const int w = 1120;
@@ -3308,14 +4149,45 @@ namespace PWAStats
                         }
 
                         StatusInfo st = GetShortStatus(m);
+                        string statusLine;
+                        Brush statusBrush;
+                        Font statusFont;
                         if (st.Level != "ok")
                         {
-                            string statusLine = "状态：" + string.Join("  ·  ", st.All.Count > 0 ? st.All.ToArray() : new string[] { st.Text });
-                            g.DrawString(statusLine, fStatusBold, st.Level == "bad" ? bBad : bWarn, 56f, 472f, sf);
+                            statusLine = "状态：" + string.Join("  ·  ", st.All.Count > 0 ? st.All.ToArray() : new string[] { st.Text });
+                            statusBrush = st.Level == "bad" ? bBad : bWarn;
+                            statusFont = fStatusBold;
                         }
                         else
                         {
-                            g.DrawString("状态：正常", fSmall, bOk, 56f, 472f, sf);
+                            statusLine = "状态：正常";
+                            statusBrush = bOk;
+                            statusFont = fSmall;
+                        }
+                        g.DrawString(statusLine, statusFont, statusBrush, 56f, 472f, sf);
+
+                        if (hw != null && IsRecentMatch(m))
+                        {
+                            string sig = hw.BuildSignatureLine();
+                            if (!string.IsNullOrEmpty(sig))
+                            {
+                                SizeF stSize = g.MeasureString(statusLine, statusFont, 600, sf);
+                                float leftLimit = 56f + stSize.Width + 24f;
+                                float rightEdge = w - 56f;
+                                float availW = rightEdge - leftLimit;
+                                if (availW > 180f)
+                                {
+                                    using (Font fSig = new Font(ff, 13f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                                    using (StringFormat sfRight = new StringFormat(StringFormat.GenericTypographic))
+                                    {
+                                        sfRight.Alignment = StringAlignment.Far;
+                                        sfRight.Trimming = StringTrimming.EllipsisCharacter;
+                                        sfRight.FormatFlags |= StringFormatFlags.NoWrap;
+                                        RectangleF sigRect = new RectangleF(leftLimit, 474f, availW, 24f);
+                                        g.DrawString("当前主机：" + sig, fSig, bSec, sigRect, sfRight);
+                                    }
+                                }
+                            }
                         }
                     }
                 }

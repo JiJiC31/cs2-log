@@ -1417,6 +1417,8 @@ namespace PWAStats
         private TextBlock _toastText;
 
         // Report tab controls
+        private Border _hwChangeBar;
+        private TextBlock _hwChangeText;
         private Button _btnBackLatest;
         private TextBlock _repMap;
         private TextBlock _repMapCode;
@@ -1442,6 +1444,11 @@ namespace PWAStats
         private StackPanel _netDirRows;
         private Grid _envKvGrid;
         private StackPanel _recentRows;
+        private TextBlock _hwCpuVal;
+        private TextBlock _hwRamVal;
+        private TextBlock _hwMonitorVal;
+        private TextBlock _hwOsVal;
+        private TextBlock _hwBoardVal;
 
         // Trends tab controls
         private ComboBox _trMap;
@@ -2096,6 +2103,59 @@ namespace PWAStats
         {
             StackPanel panel = new StackPanel();
 
+            // Hardware change notice bar (visible only when config changed since last run)
+            _hwChangeBar = new Border();
+            Theme.Bind(_hwChangeBar, Border.BackgroundProperty, "AlertWarnBgBrush");
+            Theme.Bind(_hwChangeBar, Border.BorderBrushProperty, "AlertWarnBorderBrush");
+            _hwChangeBar.BorderThickness = new Thickness(1);
+            _hwChangeBar.CornerRadius = new CornerRadius(6);
+            _hwChangeBar.Padding = new Thickness(14, 10, 14, 10);
+            _hwChangeBar.Margin = new Thickness(0, 0, 0, 18);
+            _hwChangeBar.Visibility = Visibility.Collapsed;
+
+            Grid hwNoticeGrid = new Grid();
+            hwNoticeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hwNoticeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _hwChangeText = Theme.MakeBoundText("", 13, "AlertWarnTextBrush", FontWeights.Normal);
+            _hwChangeText.TextWrapping = TextWrapping.Wrap;
+            _hwChangeText.VerticalAlignment = VerticalAlignment.Center;
+            _hwChangeText.Margin = new Thickness(0, 0, 12, 0);
+            Grid.SetColumn(_hwChangeText, 0);
+            hwNoticeGrid.Children.Add(_hwChangeText);
+
+            StackPanel hwNoticeActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            Button btnHwAccept = new Button();
+            btnHwAccept.Content = "记为变更节点";
+            btnHwAccept.Style = Theme.GetStyle("AlertActionBtn");
+            btnHwAccept.Margin = new Thickness(0, 0, 8, 0);
+            btnHwAccept.Click += delegate(object s, RoutedEventArgs e)
+            {
+                Milestone ms = _core.AcceptHardwareChangeAsMilestone();
+                UpdateHwChangeBar();
+                if (ms != null)
+                {
+                    ShowToast("已记入变更节点");
+                    if (_activeTab == "trends") LoadTrendsTab();
+                }
+            };
+            hwNoticeActions.Children.Add(btnHwAccept);
+
+            Button btnHwDismiss = new Button();
+            btnHwDismiss.Content = "忽略";
+            btnHwDismiss.Style = Theme.GetStyle("AlertActionBtn");
+            btnHwDismiss.Click += delegate(object s, RoutedEventArgs e)
+            {
+                _core.DismissHardwareChange();
+                UpdateHwChangeBar();
+            };
+            hwNoticeActions.Children.Add(btnHwDismiss);
+
+            Grid.SetColumn(hwNoticeActions, 1);
+            hwNoticeGrid.Children.Add(hwNoticeActions);
+            _hwChangeBar.Child = hwNoticeGrid;
+            panel.Children.Add(_hwChangeBar);
+
             // Match header
             Grid head = new Grid();
             head.Margin = new Thickness(0, 0, 0, 20);
@@ -2359,6 +2419,75 @@ namespace PWAStats
 
             recentSection.Child = recentSp;
             panel.Children.Add(recentSection);
+
+            // Current host hardware strip
+            Border hostSection = new Border();
+            Theme.Bind(hostSection, Border.BorderBrushProperty, "BorderBrush");
+            hostSection.BorderThickness = new Thickness(0, 1, 0, 0);
+            hostSection.Margin = new Thickness(0, 32, 0, 0);
+            hostSection.Padding = new Thickness(0, 22, 0, 0);
+
+            StackPanel hostSp = new StackPanel();
+            StackPanel hostHead = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
+            hostHead.Children.Add(Theme.MakeBoundText("当前主机", 16, "TextBrush", FontWeights.SemiBold));
+            TextBlock hostNote = Theme.MakeBoundText("仅表示当前机器配置（非历史局快照）", 12, "TextMutedBrush", FontWeights.Normal);
+            hostNote.Margin = new Thickness(10, 0, 0, 1);
+            hostNote.VerticalAlignment = VerticalAlignment.Bottom;
+            hostHead.Children.Add(hostNote);
+            hostSp.Children.Add(hostHead);
+
+            Grid hostGrid = new Grid();
+            for (int i = 0; i < 4; i++)
+            {
+                hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            }
+
+            StackPanel c0 = new StackPanel { Margin = new Thickness(0, 0, 20, 0) };
+            c0.Children.Add(Theme.MakeBoundText("处理器", 12, "TextMutedBrush", FontWeights.Normal));
+            _hwCpuVal = Theme.MakeBoundText("-", 13, "TextBrush", FontWeights.Medium);
+            _hwCpuVal.Margin = new Thickness(0, 4, 0, 0);
+            _hwCpuVal.TextTrimming = TextTrimming.CharacterEllipsis;
+            c0.Children.Add(_hwCpuVal);
+            Grid.SetColumn(c0, 0);
+            hostGrid.Children.Add(c0);
+
+            StackPanel c1 = new StackPanel { Margin = new Thickness(0, 0, 20, 0) };
+            c1.Children.Add(Theme.MakeBoundText("内存", 12, "TextMutedBrush", FontWeights.Normal));
+            _hwRamVal = Theme.MakeBoundNumText("-", 13, "TextBrush", FontWeights.Medium);
+            _hwRamVal.Margin = new Thickness(0, 4, 0, 0);
+            _hwRamVal.TextTrimming = TextTrimming.CharacterEllipsis;
+            c1.Children.Add(_hwRamVal);
+            Grid.SetColumn(c1, 1);
+            hostGrid.Children.Add(c1);
+
+            StackPanel c2 = new StackPanel { Margin = new Thickness(0, 0, 20, 0) };
+            c2.Children.Add(Theme.MakeBoundText("显示器", 12, "TextMutedBrush", FontWeights.Normal));
+            _hwMonitorVal = Theme.MakeBoundNumText("-", 13, "TextBrush", FontWeights.Medium);
+            _hwMonitorVal.Margin = new Thickness(0, 4, 0, 0);
+            _hwMonitorVal.TextTrimming = TextTrimming.CharacterEllipsis;
+            c2.Children.Add(_hwMonitorVal);
+            Grid.SetColumn(c2, 2);
+            hostGrid.Children.Add(c2);
+
+            StackPanel c3 = new StackPanel();
+            c3.Children.Add(Theme.MakeBoundText("系统 / 主板", 12, "TextMutedBrush", FontWeights.Normal));
+            _hwOsVal = Theme.MakeBoundNumText("-", 13, "TextBrush", FontWeights.Medium);
+            _hwOsVal.Margin = new Thickness(0, 4, 0, 0);
+            _hwOsVal.TextTrimming = TextTrimming.CharacterEllipsis;
+            c3.Children.Add(_hwOsVal);
+            _hwBoardVal = Theme.MakeBoundText("", 12, "TextMutedBrush", FontWeights.Normal);
+            _hwBoardVal.Margin = new Thickness(0, 3, 0, 0);
+            _hwBoardVal.TextTrimming = TextTrimming.CharacterEllipsis;
+            c3.Children.Add(_hwBoardVal);
+            Grid.SetColumn(c3, 3);
+            hostGrid.Children.Add(c3);
+
+            hostSp.Children.Add(hostGrid);
+            hostSection.Child = hostSp;
+            panel.Children.Add(hostSection);
+
+            PopulateHardwareStrip();
+            UpdateHwChangeBar();
 
             return panel;
         }
@@ -2702,6 +2831,61 @@ namespace PWAStats
             _mainScroll.ScrollToVerticalOffset(offset);
         }
 
+        public void ScrollToBottom()
+        {
+            _mainScroll.ScrollToEnd();
+        }
+
+        private void UpdateHwChangeBar()
+        {
+            if (_hwChangeBar == null) return;
+            HardwareChange ch = _core.PendingHardwareChange;
+            if (ch != null && !string.IsNullOrEmpty(ch.summary))
+            {
+                _hwChangeText.Text = "检测到本机配置变化：" + ch.summary;
+                _hwChangeBar.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _hwChangeBar.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        private void PopulateHardwareStrip()
+        {
+            HardwareInfo hw = _core.Hardware;
+            if (hw == null || _hwCpuVal == null) return;
+
+            _hwCpuVal.Text = !string.IsNullOrEmpty(hw.cpu_short) ? hw.cpu_short : (!string.IsNullOrEmpty(hw.cpu_full) ? hw.cpu_full : "-");
+            string cpuTip = !string.IsNullOrEmpty(hw.cpu_full) ? hw.cpu_full : _hwCpuVal.Text;
+            if (!string.IsNullOrEmpty(hw.board_summary)) cpuTip += "\n主板：" + hw.board_summary;
+            if (!string.IsNullOrEmpty(hw.bios_summary)) cpuTip += "\nBIOS：" + hw.bios_summary;
+            _hwCpuVal.ToolTip = cpuTip;
+
+            _hwRamVal.Text = !string.IsNullOrEmpty(hw.ram_full) ? hw.ram_full : "-";
+            _hwRamVal.ToolTip = !string.IsNullOrEmpty(hw.ram_part) ? ("模组型号：" + hw.ram_part) : _hwRamVal.Text;
+
+            _hwMonitorVal.Text = !string.IsNullOrEmpty(hw.monitor_full) ? hw.monitor_full : "-";
+            _hwMonitorVal.ToolTip = _hwMonitorVal.Text;
+
+            string osLine = !string.IsNullOrEmpty(hw.os_short) ? hw.os_short : "-";
+            if (!string.IsNullOrEmpty(hw.os_build)) osLine += " (" + hw.os_build + ")";
+            _hwOsVal.Text = osLine;
+            string osTip = !string.IsNullOrEmpty(hw.os_full) ? hw.os_full : osLine;
+            if (!string.IsNullOrEmpty(hw.board_summary)) osTip += "\n主板：" + hw.board_summary;
+            if (!string.IsNullOrEmpty(hw.bios_summary)) osTip += "\nBIOS：" + hw.bios_summary;
+            _hwOsVal.ToolTip = osTip;
+
+            string boardLine = !string.IsNullOrEmpty(hw.board_short) ? hw.board_short : (!string.IsNullOrEmpty(hw.board_summary) ? hw.board_summary : "");
+            if (!string.IsNullOrEmpty(hw.bios_version))
+            {
+                boardLine = string.IsNullOrEmpty(boardLine) ? ("BIOS " + hw.bios_version) : (boardLine + " · BIOS " + hw.bios_version);
+            }
+            _hwBoardVal.Text = boardLine;
+            _hwBoardVal.Visibility = string.IsNullOrEmpty(boardLine) ? Visibility.Collapsed : Visibility.Visible;
+            _hwBoardVal.ToolTip = osTip;
+        }
+
         private void LoadStatusAndData()
         {
             StoreMeta meta = _core.Store.GetMeta();
@@ -2814,6 +2998,8 @@ namespace PWAStats
             _currentMatch = detail;
             RenderMatchReport(detail);
             RenderRecentRows(items, matchId.Value);
+            UpdateHwChangeBar();
+            PopulateHardwareStrip();
         }
 
         private void RenderMatchReport(MatchRecord m)
@@ -3593,7 +3779,7 @@ namespace PWAStats
             if (_currentMatch == null) return;
             try
             {
-                Clipboard.SetText(MatchPresentation.BuildAiPrompt(_currentMatch));
+                Clipboard.SetText(MatchPresentation.BuildAiPrompt(_currentMatch, _core.Hardware));
                 ShowToast("已复制排障提示词，可直接粘贴给 AI 分析");
             }
             catch (Exception ex)
@@ -3617,7 +3803,7 @@ namespace PWAStats
             {
                 try
                 {
-                    MatchPresentation.ExportMatchPng(_currentMatch, dlg.FileName, Theme.IsLight);
+                    MatchPresentation.ExportMatchPng(_currentMatch, dlg.FileName, Theme.IsLight, _core.Hardware);
                     ShowToast("已保存战报图");
                 }
                 catch (Exception ex)
@@ -4326,7 +4512,7 @@ namespace PWAStats
                             argPath = args[++i];
                         }
                     }
-                    else if ((a == "--capture" || a == "--capture-expanded" || a == "--capture-trends" || a == "--capture-matches" || a == "--capture-milestone-dialog" || a == "--capture-guide") && i + 1 < args.Length)
+                    else if ((a == "--capture" || a == "--capture-expanded" || a == "--capture-hw-bottom" || a == "--capture-trends" || a == "--capture-matches" || a == "--capture-milestone-dialog" || a == "--capture-guide" || a == "--export-card") && i + 1 < args.Length)
                     {
                         mode = a.Substring(2);
                         argPath = args[++i];
@@ -4351,12 +4537,22 @@ namespace PWAStats
                 : core.Store.GetSetting("theme", "dark");
             bool isLight = string.Equals(themeName, "light", StringComparison.OrdinalIgnoreCase);
 
+            if (mode == "export-card")
+            {
+                List<MatchRecord> recent = core.Store.ListMatches(null, null, null, true, null, false, 1, 0);
+                if (recent.Count == 0) recent = core.Store.ListMatches(null, null, null, false, null, false, 1, 0);
+                if (recent.Count == 0) return 1;
+                MatchRecord detail = core.Store.GetMatchDetail(recent[0].id);
+                MatchPresentation.ExportMatchPng(detail, argPath, isLight, core.Hardware);
+                return 0;
+            }
+
             Application app = new Application();
             Theme.InitAppResources(app.Resources, isLight);
 
             MainWindow win = new MainWindow(core);
 
-            if (mode == "capture" || mode == "capture-expanded" || mode == "capture-trends" || mode == "capture-matches" || mode == "capture-milestone-dialog" || mode == "capture-guide")
+            if (mode == "capture" || mode == "capture-expanded" || mode == "capture-hw-bottom" || mode == "capture-trends" || mode == "capture-matches" || mode == "capture-milestone-dialog" || mode == "capture-guide")
             {
                 win.Show();
                 Window dlgToCapture = null;
@@ -4365,6 +4561,11 @@ namespace PWAStats
                     win.SetProExpanded(true);
                     win.UpdateLayout();
                     win.ScrollVertical(140);
+                }
+                else if (mode == "capture-hw-bottom")
+                {
+                    win.UpdateLayout();
+                    win.ScrollToBottom();
                 }
                 else if (mode == "capture-trends")
                 {
@@ -4552,8 +4753,63 @@ namespace PWAStats
                     "AB_Split_Check: before={0} after={1} ok={2}", ab.before.count, ab.after.count, abSplitOk));
             }
 
-            string prompt = MatchPresentation.BuildAiPrompt(latest);
-            sb.AppendLine("AI_Prompt: length=" + prompt.Length + " has_vprof=" + prompt.Contains("## VProf 子系统耗时拆解"));
+            // Hardware detection check (pure user-mode, zero WMI, < 50 ms)
+            HardwareInfo hw = core.Hardware;
+            bool hwOk = hw != null
+                && !string.IsNullOrEmpty(hw.cpu_short)
+                && !string.IsNullOrEmpty(hw.board_summary)
+                && !string.IsNullOrEmpty(hw.bios_version)
+                && !string.IsNullOrEmpty(hw.os_full)
+                && (hw.os_full.StartsWith("Windows 11", StringComparison.Ordinal) || hw.os_full.StartsWith("Windows 10", StringComparison.Ordinal))
+                && hw.ram_total_gb > 0
+                && !string.IsNullOrEmpty(hw.ram_type)
+                && hw.ram_speed_mts > 0
+                && hw.monitor_w > 0 && hw.monitor_h > 0 && hw.monitor_hz > 0
+                && hw.read_ms < 50.0;
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "Hardware_Read: read_ms={0:F2} cpu=\"{1}\" board=\"{2}\" bios=\"{3}\" os=\"{4}\" ram=\"{5}\" ram_part=\"{6}\" monitor=\"{7}\" ok={8}",
+                hw != null ? hw.read_ms : -1.0,
+                hw != null ? hw.cpu_short : "",
+                hw != null ? hw.board_summary : "",
+                hw != null ? hw.bios_summary : "",
+                hw != null ? hw.os_full : "",
+                hw != null ? hw.ram_full : "",
+                hw != null ? hw.ram_part : "",
+                hw != null ? hw.monitor_full : "",
+                hwOk));
+
+            // Synthetic hardware change detection check (isolated temp state.json)
+            bool hwChangeOk = false;
+            string synthHwState = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_hw_synth_" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                StatsStore tmpStore = new StatsStore(synthHwState);
+                System.Web.Script.Serialization.JavaScriptSerializer ser = new System.Web.Script.Serialization.JavaScriptSerializer();
+                HardwareFingerprint fakeOld = SystemHardwareReader.BuildFingerprint(hw);
+                fakeOld.cpu = "Test Old CPU";
+                tmpStore.SetSetting("last_hw_fp", ser.Serialize(fakeOld));
+
+                AppCore hwCore = new AppCore(synthHwState);
+                bool detected = hwCore.PendingHardwareChange != null
+                    && hwCore.PendingHardwareChange.summary != null
+                    && hwCore.PendingHardwareChange.summary.Contains("Test Old CPU");
+                Milestone addedMs = hwCore.AcceptHardwareChangeAsMilestone();
+                bool cleared = hwCore.PendingHardwareChange == null && addedMs != null;
+                AppCore hwCore2 = new AppCore(synthHwState);
+                bool staysCleared = hwCore2.PendingHardwareChange == null;
+                hwChangeOk = detected && cleared && staysCleared;
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "Synth_HwChange: detected={0} cleared={1} stays_cleared={2} ok={3}",
+                    detected, cleared, staysCleared, hwChangeOk));
+            }
+            finally
+            {
+                try { if (File.Exists(synthHwState)) File.Delete(synthHwState); } catch { }
+            }
+
+            string prompt = MatchPresentation.BuildAiPrompt(latest, core.Hardware);
+            bool promptOk = prompt.Length > 200 && prompt.Contains("## VProf 子系统耗时拆解") && prompt.Contains("## 当前主机配置");
+            sb.AppendLine("AI_Prompt: length=" + prompt.Length + " has_vprof=" + prompt.Contains("## VProf 子系统耗时拆解") + " has_hw=" + prompt.Contains("## 当前主机配置"));
 
             string tmpPngDark = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_selftest_dark_" + Guid.NewGuid().ToString("N") + ".png");
             string tmpPngLight = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_selftest_light_" + Guid.NewGuid().ToString("N") + ".png");
@@ -4561,9 +4817,9 @@ namespace PWAStats
             long pngLightBytes = 0;
             try
             {
-                MatchPresentation.ExportMatchPng(latest, tmpPngDark, false);
+                MatchPresentation.ExportMatchPng(latest, tmpPngDark, false, core.Hardware);
                 pngDarkBytes = new FileInfo(tmpPngDark).Length;
-                MatchPresentation.ExportMatchPng(latest, tmpPngLight, true);
+                MatchPresentation.ExportMatchPng(latest, tmpPngLight, true, core.Hardware);
                 pngLightBytes = new FileInfo(tmpPngLight).Length;
                 sb.AppendLine("PNG_Export_Dark: ok bytes=" + pngDarkBytes);
                 sb.AppendLine("PNG_Export_Light: ok bytes=" + pngLightBytes);
@@ -4584,7 +4840,7 @@ namespace PWAStats
             }
             catch { }
             sb.AppendLine("SelfTest_Memory_MB: " + wsMb);
-            bool pass = pngDarkBytes > 1000 && pngLightBytes > 1000 && appIcon != null && prompt.Length > 200 && abSplitOk && consoleOk && sdrOk && rolloverOk && archiveOk;
+            bool pass = pngDarkBytes > 1000 && pngLightBytes > 1000 && appIcon != null && promptOk && abSplitOk && consoleOk && sdrOk && rolloverOk && archiveOk && hwOk && hwChangeOk;
             sb.AppendLine("RESULT: " + (pass ? "PASS" : "FAIL"));
 
             WriteSelfTestOutput(sb.ToString(), outPath);
