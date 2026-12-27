@@ -63,8 +63,8 @@ namespace PWAStats
         public static readonly SolidColorBrush LogoBlue = FreezeBrush("#58A6FF");
         public static readonly SolidColorBrush LogoAmber = FreezeBrush("#E5A93C");
 
-        public static readonly FontFamily UiFont = new FontFamily("Segoe UI, PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Source Han Sans SC, Microsoft YaHei");
-        public static readonly FontFamily MonoFont = new FontFamily("Cascadia Mono, Consolas, Noto Sans SC, Microsoft YaHei");
+        public static readonly FontFamily UiFont = new FontFamily("Segoe UI, Microsoft YaHei");
+        public static readonly FontFamily MonoFont = new FontFamily("Consolas, Microsoft YaHei");
 
         public static void ConfigureWindowText(Window win)
         {
@@ -285,7 +285,7 @@ namespace PWAStats
     <Setter Property='Padding' Value='14,0'/>
     <Setter Property='Height' Value='32'/>
     <Setter Property='FontSize' Value='13'/>
-    <Setter Property='FontWeight' Value='SemiBold'/>
+    <Setter Property='FontWeight' Value='Bold'/>
     <Setter Property='Cursor' Value='Hand'/>
     <Setter Property='FocusVisualStyle' Value='{x:Null}'/>
     <Setter Property='Template'>
@@ -319,7 +319,7 @@ namespace PWAStats
     <Setter Property='Padding' Value='12,0'/>
     <Setter Property='Height' Value='32'/>
     <Setter Property='FontSize' Value='13'/>
-    <Setter Property='FontWeight' Value='Medium'/>
+    <Setter Property='FontWeight' Value='Normal'/>
     <Setter Property='Cursor' Value='Hand'/>
     <Setter Property='FocusVisualStyle' Value='{x:Null}'/>
     <Setter Property='Template'>
@@ -378,7 +378,7 @@ namespace PWAStats
     <Setter Property='Padding' Value='16,0'/>
     <Setter Property='Height' Value='54'/>
     <Setter Property='FontSize' Value='15'/>
-    <Setter Property='FontWeight' Value='Medium'/>
+    <Setter Property='FontWeight' Value='Normal'/>
     <Setter Property='Cursor' Value='Hand'/>
     <Setter Property='FocusVisualStyle' Value='{x:Null}'/>
     <Setter Property='Template'>
@@ -394,7 +394,7 @@ namespace PWAStats
             </Trigger>
             <Trigger Property='Tag' Value='Active'>
               <Setter Property='Foreground' Value='{DynamicResource TextBrush}'/>
-              <Setter Property='FontWeight' Value='SemiBold'/>
+              <Setter Property='FontWeight' Value='Bold'/>
               <Setter TargetName='underline' Property='Visibility' Value='Visible'/>
             </Trigger>
           </ControlTemplate.Triggers>
@@ -424,7 +424,7 @@ namespace PWAStats
             <Trigger Property='Tag' Value='Active'>
               <Setter TargetName='bd' Property='Background' Value='{DynamicResource SurfaceHoverBrush}'/>
               <Setter Property='Foreground' Value='{DynamicResource TextBrush}'/>
-              <Setter Property='FontWeight' Value='SemiBold'/>
+              <Setter Property='FontWeight' Value='Bold'/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -1821,7 +1821,7 @@ namespace PWAStats
             panel.Visibility = Visibility.Collapsed;
 
             StackPanel sp = new StackPanel();
-            _emptyTitle = Theme.MakeBoundText("开始使用：接入 CS2 对局日志", 22, "TextBrush", FontWeights.SemiBold);
+            _emptyTitle = Theme.MakeBoundText("开始使用：接入 CS2 对局日志", 22, "TextBrush", FontWeights.Bold);
             _emptyTitle.Margin = new Thickness(0, 0, 0, 16);
             sp.Children.Add(_emptyTitle);
 
@@ -2084,7 +2084,7 @@ namespace PWAStats
             };
             Theme.Bind(badge, Border.BackgroundProperty, "BgBrush");
             Theme.Bind(badge, Border.BorderBrushProperty, "BorderStrongBrush");
-            TextBlock numTb = Theme.MakeBoundNumText(stepNum, 12, "TextSecBrush", FontWeights.SemiBold);
+            TextBlock numTb = Theme.MakeBoundNumText(stepNum, 12, "TextSecBrush", FontWeights.Bold);
             numTb.HorizontalAlignment = HorizontalAlignment.Center;
             numTb.VerticalAlignment = VerticalAlignment.Center;
             badge.Child = numTb;
@@ -2092,7 +2092,7 @@ namespace PWAStats
             g.Children.Add(badge);
 
             StackPanel right = new StackPanel();
-            TextBlock hTb = Theme.MakeBoundText(heading, 14, "TextBrush", FontWeights.SemiBold);
+            TextBlock hTb = Theme.MakeBoundText(heading, 14, "TextBrush", FontWeights.Bold);
             right.Children.Add(hTb);
 
             TextBlock dTb = Theme.MakeBoundText(desc, 13, "TextSecBrush", FontWeights.Normal);
@@ -2290,7 +2290,7 @@ namespace PWAStats
             Grid hostHead = new Grid { Margin = new Thickness(0, 0, 0, 7) };
             hostHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             hostHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            TextBlock hostTitle = Theme.MakeBoundText("当前主机", 13, "TextSecBrush", FontWeights.SemiBold);
+            TextBlock hostTitle = Theme.MakeBoundText("当前主机", 13, "TextSecBrush", FontWeights.Bold);
             Grid.SetColumn(hostTitle, 0);
             hostHead.Children.Add(hostTitle);
             TextBlock hostNote = Theme.MakeBoundText("当前机器配置（非历史局快照）", 12, "TextMutedBrush", FontWeights.Normal);
@@ -2384,7 +2384,7 @@ namespace PWAStats
             Grid vprofHead = new Grid { Margin = new Thickness(0, 0, 0, 14) };
             vprofHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             vprofHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            vprofHead.Children.Add(Theme.MakeBoundText("帧耗时拆解", 18, "TextBrush", FontWeights.SemiBold));
+            vprofHead.Children.Add(Theme.MakeBoundText("帧耗时拆解", 18, "TextBrush", FontWeights.Bold));
 
             Border segWrap = new Border
             {
@@ -2417,7 +2417,7 @@ namespace PWAStats
             Grid netHeadRow = new Grid();
             netHeadRow.MinHeight = 30;
             netHeadRow.Margin = new Thickness(0, 0, 0, 14);
-            TextBlock netTitle = Theme.MakeBoundText("网络与系统参数", 18, "TextBrush", FontWeights.SemiBold);
+            TextBlock netTitle = Theme.MakeBoundText("网络与系统参数", 18, "TextBrush", FontWeights.Bold);
             netTitle.VerticalAlignment = VerticalAlignment.Center;
             netHeadRow.Children.Add(netTitle);
             rightCol.Children.Add(netHeadRow);
@@ -2455,7 +2455,7 @@ namespace PWAStats
             Grid recHead = new Grid { Margin = new Thickness(0, 0, 0, 7) };
             recHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             recHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            recHead.Children.Add(Theme.MakeBoundText("最近对局", 16, "TextBrush", FontWeights.SemiBold));
+            recHead.Children.Add(Theme.MakeBoundText("最近对局", 16, "TextBrush", FontWeights.Bold));
 
             Button btnViewAll = new Button();
             btnViewAll.Content = "查看全部";
@@ -2594,7 +2594,7 @@ namespace PWAStats
             chartHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             chartHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            _chartTitle = Theme.MakeBoundText("帧率趋势", 18, "TextBrush", FontWeights.SemiBold);
+            _chartTitle = Theme.MakeBoundText("帧率趋势", 18, "TextBrush", FontWeights.Bold);
             chartHead.Children.Add(_chartTitle);
 
             StackPanel legend = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -2654,7 +2654,7 @@ namespace PWAStats
             Grid abHead = new Grid { Margin = new Thickness(0, 0, 0, 14) };
             abHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             abHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            abHead.Children.Add(Theme.MakeBoundText("变更前后对比", 18, "TextBrush", FontWeights.SemiBold));
+            abHead.Children.Add(Theme.MakeBoundText("变更前后对比", 18, "TextBrush", FontWeights.Bold));
             _abMilestoneSelect = new ComboBox { MinWidth = 190 };
             _abMilestoneSelect.SelectionChanged += delegate(object s, SelectionChangedEventArgs e)
             {
@@ -2669,7 +2669,7 @@ namespace PWAStats
             compareGrid.Children.Add(abCol);
 
             StackPanel msCol = new StackPanel();
-            TextBlock msHead = Theme.MakeBoundText("已记录的变更节点", 18, "TextBrush", FontWeights.SemiBold);
+            TextBlock msHead = Theme.MakeBoundText("已记录的变更节点", 18, "TextBrush", FontWeights.Bold);
             msHead.Margin = new Thickness(0, 0, 0, 14);
             msCol.Children.Add(msHead);
             _milestoneList = new StackPanel();
@@ -2689,7 +2689,7 @@ namespace PWAStats
             };
             Theme.Bind(srvWrap, Border.BorderBrushProperty, "BorderBrush");
             StackPanel srvSp = new StackPanel();
-            TextBlock srvTitle = Theme.MakeBoundText("对局服务器网络统计", 18, "TextBrush", FontWeights.SemiBold);
+            TextBlock srvTitle = Theme.MakeBoundText("对局服务器网络统计", 18, "TextBrush", FontWeights.Bold);
             srvTitle.Margin = new Thickness(0, 0, 0, 14);
             srvSp.Children.Add(srvTitle);
             srvSp.Children.Add(MakeServerHeader());
@@ -2719,7 +2719,7 @@ namespace PWAStats
         private void OnTrendMatchHovered(MatchRecord d, double px, double py)
         {
             _chartTooltipContent.Children.Clear();
-            TextBlock head = Theme.MakeText(MatchPresentation.MapZh(d.map_name) + " · " + MatchPresentation.FmtShortTime(d.ended_at), 13, Theme.Text, FontWeights.SemiBold);
+            TextBlock head = Theme.MakeText(MatchPresentation.MapZh(d.map_name) + " · " + MatchPresentation.FmtShortTime(d.ended_at), 13, Theme.Text, FontWeights.Bold);
             head.Margin = new Thickness(0, 0, 0, 6);
             _chartTooltipContent.Children.Add(head);
             _chartTooltipContent.Children.Add(MakeTooltipRow("平均帧", MatchPresentation.FmtNum(d.avg_fps, 0), Theme.Accent));
@@ -3177,7 +3177,7 @@ namespace PWAStats
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(74) });
 
-                TextBlock name = Theme.MakeText(MatchPresentation.VprofZh(r.metric_name), 13, isPrimary ? Theme.Text : Theme.TextSec, isPrimary ? FontWeights.SemiBold : FontWeights.Normal);
+                TextBlock name = Theme.MakeText(MatchPresentation.VprofZh(r.metric_name), 13, isPrimary ? Theme.Text : Theme.TextSec, isPrimary ? FontWeights.Bold : FontWeights.Normal);
                 name.TextTrimming = TextTrimming.CharacterEllipsis;
                 name.ToolTip = r.metric_name;
                 Grid.SetColumn(name, 0);
@@ -3905,7 +3905,7 @@ namespace PWAStats
             Theme.Bind(rootBorder, Border.BackgroundProperty, "SurfaceBrush");
 
             StackPanel sp = new StackPanel();
-            TextBlock title = Theme.MakeBoundText("全平台日志配置引导", 18, "TextBrush", FontWeights.SemiBold);
+            TextBlock title = Theme.MakeBoundText("全平台日志配置引导", 18, "TextBrush", FontWeights.Bold);
             title.Margin = new Thickness(0, 0, 0, 14);
             sp.Children.Add(title);
 
@@ -4223,7 +4223,7 @@ namespace PWAStats
             };
             Theme.Bind(nowBox, Border.BackgroundProperty, "BgBrush");
             Theme.Bind(nowBox, Border.BorderBrushProperty, "BorderStrongBrush");
-            TextBlock liveClock = Theme.MakeBoundNumText(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), 15, "AccentBrush", FontWeights.SemiBold);
+            TextBlock liveClock = Theme.MakeBoundNumText(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), 15, "AccentBrush", FontWeights.Bold);
             nowBox.Child = liveClock;
             nowPanel.Children.Add(nowBox);
             TextBlock nowHint = Theme.MakeBoundText("保存时自动锁定此刻时间戳，并附带当前主机 6 项硬件快照", 12, "TextMutedBrush", FontWeights.Normal);
@@ -4268,7 +4268,7 @@ namespace PWAStats
             Grid.SetColumn(hourBox, 2);
             dtRow.Children.Add(hourBox);
 
-            TextBlock colonTb = Theme.MakeBoundText(":", 14, "TextSecBrush", FontWeights.SemiBold);
+            TextBlock colonTb = Theme.MakeBoundText(":", 14, "TextSecBrush", FontWeights.Bold);
             colonTb.HorizontalAlignment = HorizontalAlignment.Center;
             Grid.SetColumn(colonTb, 3);
             dtRow.Children.Add(colonTb);
