@@ -1,9 +1,9 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 
-[assembly: AssemblyTitle("PWA Stats")]
-[assembly: AssemblyDescription("Lightweight native CS2 local log viewer")]
-[assembly: AssemblyProduct("PWA Stats")]
+[assembly: AssemblyTitle("CS2Log")]
+[assembly: AssemblyDescription("Lightweight native CS2 local log analyzer")]
+[assembly: AssemblyProduct("CS2Log")]
 [assembly: AssemblyVersion("1.3.0.0")]
 [assembly: AssemblyFileVersion("1.3.0.0")]
 [assembly: ComVisible(false)]

@@ -21,7 +21,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
-namespace PWAStats
+namespace CS2Log
 {
     internal static class Theme
     {
@@ -1506,7 +1506,7 @@ namespace PWAStats
         {
             _core = core;
             _enableAsyncSync = enableAsyncSync;
-            Title = "PWA Stats";
+            Title = "CS2Log";
             Rect wa = SystemParameters.WorkArea;
             Width = Math.Min(1200, Math.Max(760, wa.Width - 24));
             Height = Math.Min(820, Math.Max(560, wa.Height - 24));
@@ -1670,7 +1670,7 @@ namespace PWAStats
             logoWrap.Child = logo;
 
             brand.Children.Add(logoWrap);
-            brand.Children.Add(Theme.MakeBoundText("PWA Stats", 16, "TextBrush", FontWeights.Bold));
+            brand.Children.Add(Theme.MakeBoundText("CS2Log", 16, "TextBrush", FontWeights.Bold));
             Grid.SetColumn(brand, 0);
             inner.Children.Add(brand);
 
@@ -4183,7 +4183,7 @@ namespace PWAStats
             SaveFileDialog dlg = new SaveFileDialog();
             dlg.Title = "保存战报图";
             dlg.Filter = "PNG 图片 (*.png)|*.png";
-            dlg.FileName = "pwa-stats-" + map + "-" + ts + ".png";
+            dlg.FileName = "cs2log-" + map + "-" + ts + ".png";
             if (dlg.ShowDialog(this) == true)
             {
                 try
@@ -5071,7 +5071,38 @@ namespace PWAStats
 
         private static string GetStateDir()
         {
-            return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PWAStats");
+            return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CS2Log");
+        }
+
+        private static void MigrateLegacyStateIfNeeded(string newStateDir)
+        {
+            try
+            {
+                string newStatePath = System.IO.Path.Combine(newStateDir, "state.json");
+                if (File.Exists(newStatePath)) return;
+
+                string oldStateDir = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PWAStats");
+                string oldStatePath = System.IO.Path.Combine(oldStateDir, "state.json");
+                if (!File.Exists(oldStatePath)) return;
+
+                if (!Directory.Exists(newStateDir)) Directory.CreateDirectory(newStateDir);
+                string[] files = new string[] { "state.json", "settings.json", "state.json.bak", "settings.json.bak" };
+                for (int i = 0; i < files.Length; i++)
+                {
+                    string src = System.IO.Path.Combine(oldStateDir, files[i]);
+                    string dst = System.IO.Path.Combine(newStateDir, files[i]);
+                    if (File.Exists(src) && !File.Exists(dst))
+                    {
+                        File.Copy(src, dst, false);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                WriteCrashLog("MigrateLegacyState", ex);
+            }
         }
 
         private static void WriteCrashLog(string source, Exception ex)
@@ -5166,7 +5197,7 @@ namespace PWAStats
                     bool createdNew = false;
                     try
                     {
-                        singleInstanceMutex = new Mutex(true, "Local\\PWAStats_SingleInstance_v1", out createdNew);
+                        singleInstanceMutex = new Mutex(true, "Local\\CS2Log_SingleInstance_v1", out createdNew);
                     }
                     catch (AbandonedMutexException)
                     {
@@ -5174,7 +5205,7 @@ namespace PWAStats
                     }
                     if (!createdNew)
                     {
-                        IntPtr hwnd = FindWindow(null, "PWA Stats");
+                        IntPtr hwnd = FindWindow(null, "CS2Log");
                         if (hwnd != IntPtr.Zero)
                         {
                             ShowWindow(hwnd, 9);
@@ -5184,6 +5215,7 @@ namespace PWAStats
                     }
                 }
 
+                MigrateLegacyStateIfNeeded(stateDir);
                 AppCore core = new AppCore(statePath, !isHeadless);
 
                 string themeName = !string.IsNullOrEmpty(themeOverride)
@@ -5210,8 +5242,8 @@ namespace PWAStats
                         try
                         {
                             MessageBox.Show(
-                                "程序遇到未处理的异常，详细信息已写入：%LOCALAPPDATA%\\PWAStats\\crash.log\n\n" + e.Exception.Message,
-                                "PWA Stats 错误",
+                                "程序遇到未处理的异常，详细信息已写入：%LOCALAPPDATA%\\CS2Log\\crash.log\n\n" + e.Exception.Message,
+                                "CS2Log 错误",
                                 MessageBoxButton.OK,
                                 MessageBoxImage.Error);
                         }
@@ -5305,7 +5337,7 @@ namespace PWAStats
             StringBuilder sb = new StringBuilder();
             Stopwatch sw = Stopwatch.StartNew();
 
-            string selfTestDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_selftest_" + Guid.NewGuid().ToString("N"));
+            string selfTestDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cs2log_selftest_" + Guid.NewGuid().ToString("N"));
             string statePath = System.IO.Path.Combine(selfTestDir, "state.json");
             try
             {
@@ -5367,7 +5399,7 @@ namespace PWAStats
             // Isolated synthetic test: archive preservation on console.log truncation + cross-year rollover
             bool archiveOk = false;
             bool rolloverOk = false;
-            string synthDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_synth_" + Guid.NewGuid().ToString("N"));
+            string synthDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cs2log_synth_" + Guid.NewGuid().ToString("N"));
             try
             {
                 Directory.CreateDirectory(synthDir);
@@ -5458,7 +5490,7 @@ namespace PWAStats
             // Synthetic hardware change detection + milestone snapshot round-trip check (isolated temp state.json)
             bool hwChangeOk = false;
             bool msSnapOk = false;
-            string synthHwState = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_hw_synth_" + Guid.NewGuid().ToString("N") + ".json");
+            string synthHwState = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cs2log_hw_synth_" + Guid.NewGuid().ToString("N") + ".json");
             try
             {
                 StatsStore tmpStore = new StatsStore(synthHwState);
@@ -5515,8 +5547,8 @@ namespace PWAStats
             sb.AppendLine("AI_Prompt: length=" + prompt.Length + " has_vprof=" + prompt.Contains("## VProf 子系统耗时拆解") + " has_hw=" + prompt.Contains("## 当前主机配置") + " spike_renamed=" + prompt.Contains("最差 5% 秒尖峰"));
             sb.AppendLine("Short_Summary: length=" + shortSum.Length + " ok=" + summaryOk);
 
-            string tmpPngDark = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_selftest_dark_" + Guid.NewGuid().ToString("N") + ".png");
-            string tmpPngLight = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_selftest_light_" + Guid.NewGuid().ToString("N") + ".png");
+            string tmpPngDark = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cs2log_selftest_dark_" + Guid.NewGuid().ToString("N") + ".png");
+            string tmpPngLight = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cs2log_selftest_light_" + Guid.NewGuid().ToString("N") + ".png");
             long pngDarkBytes = 0;
             long pngLightBytes = 0;
             try

@@ -10,11 +10,13 @@ state.json
 __pycache__/
 *.py[cod]
 
-# Build & temporary artifacts (attach PWAStats.exe to GitHub Releases)
+# Build & temporary artifacts (attach CS2Log.exe to GitHub Releases)
+CS2Log.exe
 PWAStats.exe
 *.pdb
 *.tmp
 capture_*.png
+cs2log-*.png
 pwa-stats-*.png
 .vs/
 .vscode/

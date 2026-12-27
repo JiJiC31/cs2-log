@@ -15,7 +15,7 @@ using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
-namespace PWAStats
+namespace CS2Log
 {
     public class VProfDetail
     {
@@ -4876,7 +4876,13 @@ namespace PWAStats
             string modeLbl = ModeLabel(m.mode_tag);
 
             List<string> lines = new List<string>();
-            lines.Add("请帮我分析这局 CS2（完美世界竞技平台）的性能与网络日志数据，直接定位最可能的原因并给出可验证的排查步骤（不要给空泛建议，不要盲目建议重装系统或修改我游戏内分辨率/画质设置）。");
+            string srcTag = (m.source_tag ?? "").Trim().ToLowerInvariant();
+            string srcDesc = srcTag == "pwa"
+                ? "CS2（完美世界竞技平台）"
+                : srcTag == "sdr"
+                    ? "CS2（官方匹配 / SDR）"
+                    : "CS2";
+            lines.Add("请帮我分析这局 " + srcDesc + " 的性能与网络日志数据，直接定位最可能的原因并给出可验证的排查步骤（不要给空泛建议，不要盲目建议重装系统或修改我游戏内分辨率/画质设置）。");
             lines.Add("");
             lines.Add("## 本局发现的问题");
             for (int i = 0; i < issues.Count; i++) lines.Add("- " + issues[i]);
@@ -5125,7 +5131,7 @@ namespace PWAStats
 
                         // Zone 1: Header
                         DrawCardLogo(g, margin, 48f, 22f);
-                        g.DrawString("PWA STATS", fBrand, bAccent, margin + 30f, 51f, sf);
+                        g.DrawString("CS2LOG", fBrand, bAccent, margin + 30f, 51f, sf);
 
                         string mapTitle = MapZh(m.map_name);
                         g.DrawString(mapTitle, fTitle, bPrimary, margin, 80f, sf);
@@ -5301,7 +5307,7 @@ namespace PWAStats
                             FmtNum(m.frame_1s95_ms, 2),
                             m.total_frames);
                         g.DrawString(leftFoot, fSmall, bMuted, new RectangleF(margin, footLineY + 18f, contentW - 240f, 22f), sfClip);
-                        g.DrawString("PWA Stats · 本地日志零侵入统计", fSmall, bMuted, new RectangleF(margin + contentW - 260f, footLineY + 18f, 260f, 22f), sfRight);
+                        g.DrawString("CS2Log · 本地日志零侵入统计", fSmall, bMuted, new RectangleF(margin + contentW - 260f, footLineY + 18f, 260f, 22f), sfRight);
                     }
                 }
 

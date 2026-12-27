@@ -9,7 +9,7 @@ try {
         throw "Compiler not found: $csc"
     }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    & $csc /target:winexe /platform:x64 /optimize+ /nologo /codepage:65001 /out:PWAStats.exe `
+    & $csc /target:winexe /platform:x64 /optimize+ /nologo /codepage:65001 /out:CS2Log.exe `
         "/win32icon:native\app.ico" `
         "/win32manifest:native\app.manifest" `
         "/resource:native\app.ico,app.ico" `
@@ -27,9 +27,14 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "csc.exe failed with exit code $LASTEXITCODE"
     }
-    $info = Get-Item (Join-Path $root 'PWAStats.exe')
+    $oldExe = Join-Path $root 'PWAStats.exe'
+    if (Test-Path $oldExe) {
+        Remove-Item $oldExe -Force
+        Write-Host "Removed stale PWAStats.exe"
+    }
+    $info = Get-Item (Join-Path $root 'CS2Log.exe')
     $kb = [Math]::Round($info.Length / 1024.0, 2)
-    Write-Host ("Built PWAStats.exe: {0} bytes ({1} KB) in {2} ms" -f $info.Length, $kb, $sw.ElapsedMilliseconds)
+    Write-Host ("Built CS2Log.exe: {0} bytes ({1} KB) in {2} ms" -f $info.Length, $kb, $sw.ElapsedMilliseconds)
 }
 finally {
     Pop-Location

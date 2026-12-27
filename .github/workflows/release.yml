@@ -1,4 +1,4 @@
-name: Build and Release PWAStats
+name: Build and Release CS2Log
 
 on:
   push:
@@ -16,20 +16,20 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Build standalone PWAStats.exe
+      - name: Build standalone CS2Log.exe
         shell: pwsh
         run: |
           .\build_exe.ps1
-          $hash = (Get-FileHash .\PWAStats.exe -Algorithm SHA256).Hash
-          $size = (Get-Item .\PWAStats.exe).Length
-          Write-Host "Built PWAStats.exe ($size bytes) SHA-256: $hash"
-          "$hash  PWAStats.exe" | Out-File -Encoding ascii SHA256SUMS.txt
+          $hash = (Get-FileHash .\CS2Log.exe -Algorithm SHA256).Hash
+          $size = (Get-Item .\CS2Log.exe).Length
+          Write-Host "Built CS2Log.exe ($size bytes) SHA-256: $hash"
+          "$hash  CS2Log.exe" | Out-File -Encoding ascii SHA256SUMS.txt
 
       - name: Run isolated self-test
         shell: pwsh
         run: |
           $out = "$env:RUNNER_TEMP\selftest.txt"
-          $p = Start-Process -FilePath .\PWAStats.exe -ArgumentList '--self-test', $out -Wait -PassThru
+          $p = Start-Process -FilePath .\CS2Log.exe -ArgumentList '--self-test', $out -Wait -PassThru
           if (Test-Path $out) { Get-Content $out }
           # On clean CI runner with no CS2 logs, exit 0/1 check only ensures no crash; binary integrity verified above
           Write-Host "Self-test exit code: $($p.ExitCode)"
@@ -37,9 +37,9 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PWAStats-windows-x64
+          name: CS2Log-windows-x64
           path: |
-            PWAStats.exe
+            CS2Log.exe
             SHA256SUMS.txt
 
       - name: Attach to GitHub Release (on tag push)
@@ -47,6 +47,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            PWAStats.exe
+            CS2Log.exe
             SHA256SUMS.txt
           generate_release_notes: true
