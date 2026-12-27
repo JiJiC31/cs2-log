@@ -1,0 +1,22 @@
+# Local runtime data & caches (never commit personal match logs/DBs)
+data/
+*.db
+*.db-shm
+*.db-wal
+*.log
+state.json
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Build & temporary artifacts (attach PWAStats.exe to GitHub Releases)
+PWAStats.exe
+*.pdb
+*.tmp
+capture_*.png
+pwa-stats-*.png
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db
