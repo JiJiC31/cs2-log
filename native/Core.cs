@@ -222,6 +222,7 @@ namespace PWAStats
 
     internal class PendingMatch
     {
+        public string steam_id;
         public LaunchInfo launch;
         public string map_name;
         public string server_ip;
@@ -266,6 +267,20 @@ namespace PWAStats
         public int elapsed_ms;
     }
 
+    public class LogDiagnostics
+    {
+        public int pwa_log_count { get; set; }
+        public bool has_console_log { get; set; }
+        public long console_log_size_bytes { get; set; }
+        public double console_log_size_mb { get; set; }
+        public string console_log_path { get; set; }
+        public bool steam_config_found { get; set; }
+        public string steam_config_path { get; set; }
+        public string steam_launch_options { get; set; }
+        public bool has_condebug { get; set; }
+        public bool has_append { get; set; }
+    }
+
     public class AbStatPair
     {
         public double? avg;
@@ -294,13 +309,53 @@ namespace PWAStats
     public static class LogDiscover
     {
         private static readonly Regex PwaLogRe = new Regex(@"^pwa_(\d+)_(\d{8})\.log$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex CondebugOptRe = new Regex(@"(?:^|\s)-condebug(?:\s|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex AppendOptRe = new Regex(@"(?:^|\s)-consolelog_append(?:\s|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex CsgoPathRe = new Regex(@"([A-Za-z]:(?:\\\\|/|\\)[^""'\r\n<>|*?\t]*?Counter-Strike Global Offensive)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex VdfTokenRe = new Regex(@"""((?:\\.|[^""\\])*)""|([{}])", RegexOptions.Compiled);
         private static readonly Regex InstallDirRe = new Regex(@"""installdir""\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly HashSet<string> AppDataExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".json", ".ini", ".cfg", ".txt", ".conf", ".log" };
         private static readonly string CsgoSubPath = Path.Combine("steamapps", "common", "Counter-Strike Global Offensive", "game", "csgo");
+        private const string ConsoleLogName = "console.log";
         private const int AppDataMaxFiles = 20;
         private const long AppDataMaxBytes = 512L * 1024L;
+
+        public static bool IsPwaLogFile(string filepath)
+        {
+            if (string.IsNullOrEmpty(filepath)) return false;
+            return PwaLogRe.IsMatch(Path.GetFileName(filepath));
+        }
+
+        public static bool IsConsoleLogFile(string filepath)
+        {
+            if (string.IsNullOrEmpty(filepath)) return false;
+            return string.Equals(Path.GetFileName(filepath), ConsoleLogName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsSupportedLogFile(string filepath)
+        {
+            return IsPwaLogFile(filepath) || IsConsoleLogFile(filepath);
+        }
+
+        public static bool LooksLikeCsgoDir(string dir)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return false;
+            try
+            {
+                if (File.Exists(Path.Combine(dir, "pak01_dir.vpk"))) return true;
+                if (Directory.Exists(Path.Combine(dir, "cfg"))) return true;
+                DirectoryInfo parent = Directory.GetParent(dir);
+                if (parent != null)
+                {
+                    if (File.Exists(Path.Combine(parent.FullName, "bin", "win64", "cs2.exe"))) return true;
+                    if (File.Exists(Path.Combine(parent.FullName, "csgo.exe"))) return true;
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
 
         public static List<string> ListPwaLogs(string dir)
         {
@@ -312,6 +367,40 @@ namespace PWAStats
                 for (int i = 0; i < files.Length; i++)
                 {
                     logs.Add(files[i]);
+                }
+            }
+            catch
+            {
+            }
+            return logs;
+        }
+
+        public static List<string> ListSupportedLogs(string dir)
+        {
+            List<string> logs = new List<string>();
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return logs;
+            try
+            {
+                string[] pwaFiles = Directory.GetFiles(dir, "pwa_*.log");
+                for (int i = 0; i < pwaFiles.Length; i++)
+                {
+                    AddUnique(logs, pwaFiles[i]);
+                }
+                string consolePath = Path.Combine(dir, ConsoleLogName);
+                if (File.Exists(consolePath))
+                {
+                    AddUnique(logs, consolePath);
+                }
+                else
+                {
+                    string[] allLogs = Directory.GetFiles(dir, "*.log");
+                    for (int i = 0; i < allLogs.Length; i++)
+                    {
+                        if (IsConsoleLogFile(allLogs[i]))
+                        {
+                            AddUnique(logs, allLogs[i]);
+                        }
+                    }
                 }
             }
             catch
@@ -472,16 +561,157 @@ namespace PWAStats
             return null;
         }
 
-        private static void DiscoverViaRegistry(out List<string> candidates, out string primaryHit)
+        private static List<string> GetSteamRoots()
         {
-            candidates = new List<string>();
-            primaryHit = null;
-
             List<string> steamRoots = new List<string>();
             string hkcu = ReadRegValue(Registry.CurrentUser, @"Software\Valve\Steam", "SteamPath");
             if (hkcu != null) AddUnique(steamRoots, NormalizeWinPath(hkcu));
             string hklm = ReadRegValue(Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath");
             if (hklm != null) AddUnique(steamRoots, NormalizeWinPath(hklm));
+            return steamRoots;
+        }
+
+        private static void ParseLocalConfig730(string vdfPath, out bool found730, out string launchOptions, out long lastPlayed)
+        {
+            found730 = false;
+            launchOptions = "";
+            lastPlayed = 0;
+            if (!File.Exists(vdfPath)) return;
+
+            string text;
+            try
+            {
+                using (FileStream fs = new FileStream(vdfPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (StreamReader sr = new StreamReader(fs, new UTF8Encoding(false, false), false))
+                {
+                    text = sr.ReadToEnd();
+                }
+            }
+            catch
+            {
+                return;
+            }
+
+            List<string> stack = new List<string>();
+            string pendingKey = null;
+
+            MatchCollection matches = VdfTokenRe.Matches(text);
+            for (int i = 0; i < matches.Count; i++)
+            {
+                Match m = matches[i];
+                if (m.Groups[2].Success)
+                {
+                    string brace = m.Groups[2].Value;
+                    if (brace == "{")
+                    {
+                        string sec = (pendingKey ?? "").ToLowerInvariant();
+                        stack.Add(sec);
+                        pendingKey = null;
+                        if (stack.Count >= 2 && stack[stack.Count - 1] == "730" && stack[stack.Count - 2] == "apps")
+                        {
+                            found730 = true;
+                        }
+                    }
+                    else if (brace == "}")
+                    {
+                        if (stack.Count > 0) stack.RemoveAt(stack.Count - 1);
+                        pendingKey = null;
+                    }
+                }
+                else if (m.Groups[1].Success)
+                {
+                    string val = m.Groups[1].Value.Replace("\\\\", "\\").Replace("\\\"", "\"");
+                    if (pendingKey == null)
+                    {
+                        pendingKey = val;
+                    }
+                    else
+                    {
+                        if (stack.Count >= 2 && stack[stack.Count - 1] == "730" && stack[stack.Count - 2] == "apps")
+                        {
+                            if (string.Equals(pendingKey, "LaunchOptions", StringComparison.OrdinalIgnoreCase))
+                            {
+                                launchOptions = val;
+                            }
+                            else if (string.Equals(pendingKey, "LastPlayed", StringComparison.OrdinalIgnoreCase))
+                            {
+                                long lp;
+                                if (long.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out lp))
+                                {
+                                    lastPlayed = lp;
+                                }
+                            }
+                        }
+                        pendingKey = null;
+                    }
+                }
+            }
+        }
+
+        public static LogDiagnostics InspectSteamLaunchOptions()
+        {
+            LogDiagnostics diag = new LogDiagnostics();
+            diag.steam_launch_options = "";
+            diag.steam_config_path = "";
+
+            List<string> roots = GetSteamRoots();
+            bool hasBest = false;
+            bool bestCondebug = false;
+            long bestLastPlayed = -1;
+
+            for (int r = 0; r < roots.Count; r++)
+            {
+                string userData = Path.Combine(roots[r], "userdata");
+                if (!Directory.Exists(userData)) continue;
+                string[] userDirs;
+                try
+                {
+                    userDirs = Directory.GetDirectories(userData);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < userDirs.Length; i++)
+                {
+                    string vdfPath = Path.Combine(userDirs[i], "config", "localconfig.vdf");
+                    if (!File.Exists(vdfPath)) continue;
+
+                    bool found730;
+                    string opts;
+                    long lastPlayed;
+                    ParseLocalConfig730(vdfPath, out found730, out opts, out lastPlayed);
+                    if (!found730) continue;
+
+                    bool hasCd = !string.IsNullOrEmpty(opts) && CondebugOptRe.IsMatch(opts);
+                    bool take = !hasBest
+                        || (hasCd && !bestCondebug)
+                        || (hasCd == bestCondebug && lastPlayed > bestLastPlayed);
+
+                    if (take)
+                    {
+                        hasBest = true;
+                        bestCondebug = hasCd;
+                        bestLastPlayed = lastPlayed;
+                        diag.steam_config_found = true;
+                        diag.steam_config_path = vdfPath;
+                        diag.steam_launch_options = opts ?? "";
+                        diag.has_condebug = hasCd;
+                        diag.has_append = !string.IsNullOrEmpty(opts) && AppendOptRe.IsMatch(opts);
+                    }
+                }
+            }
+
+            return diag;
+        }
+
+        private static void DiscoverViaRegistry(out List<string> candidates, out string primaryHit)
+        {
+            candidates = new List<string>();
+            primaryHit = null;
+
+            List<string> steamRoots = GetSteamRoots();
 
             for (int r = 0; r < steamRoots.Count; r++)
             {
@@ -635,10 +865,10 @@ namespace PWAStats
         private static string PickBest(List<string> candidates, out int bestCount)
         {
             string best = candidates[0];
-            bestCount = ListPwaLogs(best).Count;
+            bestCount = ListSupportedLogs(best).Count;
             for (int i = 1; i < candidates.Count; i++)
             {
-                int cnt = ListPwaLogs(candidates[i]).Count;
+                int cnt = ListSupportedLogs(candidates[i]).Count;
                 if (cnt > bestCount)
                 {
                     bestCount = cnt;
@@ -664,7 +894,7 @@ namespace PWAStats
                     path = regPrimary,
                     source = "registry+vdf+acf",
                     candidates = all,
-                    log_count = ListPwaLogs(regPrimary).Count
+                    log_count = ListSupportedLogs(regPrimary).Count
                 };
             }
             if (regCandidates.Count > 0)
@@ -734,17 +964,22 @@ namespace PWAStats
                 return new ValidateResult { valid = false, path = cleaned, log_count = 0, steam_ids = new List<string>(), error = "路径不存在: " + cleaned };
             }
 
+            if (isFile && !IsSupportedLogFile(cleaned))
+            {
+                return new ValidateResult { valid = false, path = cleaned, log_count = 0, steam_ids = new List<string>(), error = "仅支持 pwa_*.log 或 console.log 日志文件" };
+            }
+
             string target = isFile ? Path.GetDirectoryName(cleaned) : cleaned;
             if (string.IsNullOrEmpty(target) || !Directory.Exists(target))
             {
                 return new ValidateResult { valid = false, path = target ?? "", log_count = 0, steam_ids = new List<string>(), error = "目标路径不是有效目录" };
             }
 
-            List<string> logs = ListPwaLogs(target);
+            List<string> logs = ListSupportedLogs(target);
             List<string> steamIds = ExtractSteamIds(logs);
-            if (logs.Count == 0)
+            if (logs.Count == 0 && !LooksLikeCsgoDir(target))
             {
-                return new ValidateResult { valid = false, path = target, log_count = 0, steam_ids = steamIds, error = "该目录下未找到 pwa_*.log 日志文件" };
+                return new ValidateResult { valid = false, path = target, log_count = 0, steam_ids = steamIds, error = "该目录下未找到 CS2 日志文件（pwa_*.log 或 console.log），也不是有效的 game\\csgo 目录" };
             }
 
             return new ValidateResult { valid = true, path = target, log_count = logs.Count, steam_ids = steamIds, error = null };
@@ -757,6 +992,7 @@ namespace PWAStats
         private static readonly UTF8Encoding Utf8Safe = new UTF8Encoding(false, false);
 
         private static readonly Regex FilenameRe = new Regex(@"^pwa_(\d+)_(\d{4})(\d{2})(\d{2})\.log$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex SteamAuthRe = new Regex(@"\[SteamNetSockets\]\s+AuthStatus\s+\(steamid:(\d+)\):", RegexOptions.Compiled);
         private static readonly Regex TsRe = new Regex(@"^(\d{2})/(\d{2}) (\d{2}):(\d{2}):(\d{2})\s+(.*)$", RegexOptions.Compiled);
         private static readonly Regex RenderDevRe = new Regex(@"\[RenderSystem\] Creating (?:render )?device for graphics adapter \d+ '([^']+)' \[[^\]]+\]:\s*([\d.]+)", RegexOptions.Compiled);
         private static readonly Regex SwapchainRe = new Regex(@"Successfully created dx11 swap chain \[([^\]]+)\]", RegexOptions.Compiled);
@@ -782,10 +1018,54 @@ namespace PWAStats
             return m.Success ? m.Groups[6].Value : line;
         }
 
-        private static string ResolveTimestamp(int mm, int dd, int hh, int mi, int ss, DateTime baseDate)
+        private static string ResolveTimestamp(int mm, int dd, int hh, int mi, int ss, DateTime baseDate, bool preferPast)
         {
             DateTime bestDate = baseDate;
-            int bestDiff = -1;
+            if (preferPast)
+            {
+                bool resolved = false;
+                try
+                {
+                    DateTime cand = new DateTime(baseDate.Year, mm, dd);
+                    if ((cand - baseDate).Days > 2)
+                    {
+                        bestDate = new DateTime(baseDate.Year - 1, mm, dd);
+                    }
+                    else
+                    {
+                        bestDate = cand;
+                    }
+                    resolved = true;
+                }
+                catch
+                {
+                }
+                if (!resolved)
+                {
+                    int bestDiff = -1;
+                    DateTime upper = baseDate.AddDays(2);
+                    for (int y = baseDate.Year; y >= baseDate.Year - 4; y--)
+                    {
+                        try
+                        {
+                            DateTime cand = new DateTime(y, mm, dd);
+                            if (cand > upper) continue;
+                            int diff = Math.Abs((cand - baseDate).Days);
+                            if (bestDiff < 0 || diff < bestDiff)
+                            {
+                                bestDiff = diff;
+                                bestDate = cand;
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+                return string.Format(Inv, "{0:yyyy-MM-dd} {1:D2}:{2:D2}:{3:D2}", bestDate, hh, mi, ss);
+            }
+
+            int bestDiffNorm = -1;
             int[] years = new int[] { baseDate.Year - 1, baseDate.Year, baseDate.Year + 1 };
             for (int i = 0; i < years.Length; i++)
             {
@@ -793,9 +1073,9 @@ namespace PWAStats
                 {
                     DateTime cand = new DateTime(years[i], mm, dd);
                     int diff = Math.Abs((cand - baseDate).Days);
-                    if (bestDiff < 0 || diff < bestDiff)
+                    if (bestDiffNorm < 0 || diff < bestDiffNorm)
                     {
-                        bestDiff = diff;
+                        bestDiffNorm = diff;
                         bestDate = cand;
                     }
                 }
@@ -868,6 +1148,8 @@ namespace PWAStats
             if (mIp.Success) net.server_ip = mIp.Groups[1].Value;
 
             string section = null;
+            bool inRouterSection = false;
+            string sdrDataCenter = null;
             int idx = startIdx + 1;
             int n = lines.Count;
             const string prefix = "[Networking]";
@@ -878,6 +1160,32 @@ namespace PWAStats
                 if (!body.StartsWith(prefix, StringComparison.Ordinal)) break;
                 string payload = body.Substring(prefix.Length).Trim();
                 if (payload.Length == 0)
+                {
+                    idx++;
+                    continue;
+                }
+
+                if (payload.StartsWith("Remote host is in data center", StringComparison.Ordinal))
+                {
+                    Match mDc = Regex.Match(payload, @"'([^']+)'");
+                    if (mDc.Success) sdrDataCenter = mDc.Groups[1].Value;
+                    idx++;
+                    continue;
+                }
+                if (payload.StartsWith("Primary router:", StringComparison.Ordinal)
+                    || payload.StartsWith("Backup router:", StringComparison.Ordinal))
+                {
+                    if (payload.StartsWith("Primary router:", StringComparison.Ordinal) && string.IsNullOrEmpty(net.server_ip))
+                    {
+                        Match mRouterIp = Regex.Match(payload, @"\((\d+\.\d+\.\d+\.\d+:\d+)\)");
+                        if (mRouterIp.Success) net.server_ip = mRouterIp.Groups[1].Value;
+                    }
+                    inRouterSection = true;
+                    section = null;
+                    idx++;
+                    continue;
+                }
+                if (inRouterSection)
                 {
                     idx++;
                     continue;
@@ -1007,11 +1315,15 @@ namespace PWAStats
                 idx++;
             }
 
+            if (string.IsNullOrEmpty(net.server_ip) && !string.IsNullOrEmpty(sdrDataCenter))
+            {
+                net.server_ip = "SDR:" + sdrDataCenter;
+            }
             nextIdx = idx;
             return net;
         }
 
-        private static VProfInfo ParseVProfBlock(List<string> lines, int startIdx, DateTime baseDate, out int nextIdx)
+        private static VProfInfo ParseVProfBlock(List<string> lines, int startIdx, DateTime baseDate, bool preferPast, out int nextIdx)
         {
             string rawFirst = lines[startIdx].TrimStart('\uFEFF').TrimEnd('\r', '\n');
             Match mTs = TsRe.Match(rawFirst);
@@ -1025,7 +1337,8 @@ namespace PWAStats
                     int.Parse(mTs.Groups[3].Value, Inv),
                     int.Parse(mTs.Groups[4].Value, Inv),
                     int.Parse(mTs.Groups[5].Value, Inv),
-                    baseDate);
+                    baseDate,
+                    preferPast);
                 body = mTs.Groups[6].Value;
             }
             else
@@ -1108,6 +1421,12 @@ namespace PWAStats
             return info;
         }
 
+        public static string ComputeMatchUid(string endedAt, int totalFrames, double avgFps)
+        {
+            string uidRaw = string.Format(Inv, "{0}|{1}|{2:F2}", endedAt ?? "", totalFrames, avgFps);
+            return ComputeSha1Hex(uidRaw);
+        }
+
         private static string ComputeSha1Hex(string raw)
         {
             using (SHA1 sha1 = SHA1.Create())
@@ -1165,8 +1484,9 @@ namespace PWAStats
             double p1Fps = vprof.p1_fps;
 
             int isNoise = (validSec < 60 || totalFrames < 5000) ? 1 : 0;
+            bool isOnline = !string.IsNullOrEmpty(resolvedIp) || netData.ping_p50.HasValue;
             string modeTag;
-            if (string.IsNullOrEmpty(resolvedIp)) modeTag = "offline";
+            if (!isOnline) modeTag = "offline";
             else if (validSec >= 600) modeTag = "match_online";
             else modeTag = "short_online";
 
@@ -1219,8 +1539,7 @@ namespace PWAStats
                 healthStatus = "ok";
             }
 
-            string uidRaw = string.Format(Inv, "{0}|{1}|{2}|{3:F2}", filename, vprof.ended_at, totalFrames, avgFps);
-            string matchUid = ComputeSha1Hex(uidRaw);
+            string matchUid = ComputeMatchUid(vprof.ended_at, totalFrames, avgFps);
 
             Dictionary<string, Dictionary<string, double>> netHist = new Dictionary<string, Dictionary<string, double>>();
             if (netData.dl_jitter_hist != null) netHist["dl_jitter"] = netData.dl_jitter_hist;
@@ -1282,11 +1601,12 @@ namespace PWAStats
             return m;
         }
 
-        private static void FlushPending(ref PendingMatch pending, string filename, string steamId, List<MatchRecord> matches)
+        private static void FlushPending(ref PendingMatch pending, string filename, string fallbackSteamId, List<MatchRecord> matches)
         {
             if (pending != null)
             {
-                matches.Add(FinalizeMatch(filename, steamId, pending.launch, pending.map_name, pending.server_ip, pending.vprof, null));
+                string sid = !string.IsNullOrEmpty(pending.steam_id) ? pending.steam_id : fallbackSteamId;
+                matches.Add(FinalizeMatch(filename, sid, pending.launch, pending.map_name, pending.server_ip, pending.vprof, null));
                 pending = null;
             }
         }
@@ -1294,16 +1614,29 @@ namespace PWAStats
         public static List<MatchRecord> ParseLogFile(string filepath)
         {
             string filename = Path.GetFileName(filepath);
-            string steamId = "";
+            bool isPwaLog = false;
+            string fileSteamId = "";
             DateTime baseDate = DateTime.Today;
             Match mFile = FilenameRe.Match(filename);
             if (mFile.Success)
             {
-                steamId = mFile.Groups[1].Value;
+                isPwaLog = true;
+                fileSteamId = mFile.Groups[1].Value;
                 baseDate = new DateTime(
                     int.Parse(mFile.Groups[2].Value, Inv),
                     int.Parse(mFile.Groups[3].Value, Inv),
                     int.Parse(mFile.Groups[4].Value, Inv));
+            }
+            else
+            {
+                try
+                {
+                    baseDate = File.GetLastWriteTime(filepath).Date;
+                }
+                catch
+                {
+                    baseDate = DateTime.Today;
+                }
             }
 
             List<string> lines = new List<string>(2048);
@@ -1318,6 +1651,7 @@ namespace PWAStats
             }
 
             LaunchInfo launch = new LaunchInfo();
+            string currentSteamId = isPwaLog ? fileSteamId : "";
             string currentMap = null;
             string currentServerIp = null;
             string pendingRemoteIp = null;
@@ -1346,10 +1680,24 @@ namespace PWAStats
                     }
                 }
 
+                if (!isPwaLog && body.IndexOf("AuthStatus (steamid:", StringComparison.Ordinal) >= 0)
+                {
+                    Match mAuth = SteamAuthRe.Match(body);
+                    if (mAuth.Success)
+                    {
+                        currentSteamId = mAuth.Groups[1].Value;
+                        if (pendingMatch != null && string.IsNullOrEmpty(pendingMatch.steam_id))
+                        {
+                            pendingMatch.steam_id = currentSteamId;
+                        }
+                    }
+                }
+
                 if (body.IndexOf("ShutdownSource2Logging", StringComparison.Ordinal) >= 0)
                 {
-                    FlushPending(ref pendingMatch, filename, steamId, matches);
+                    FlushPending(ref pendingMatch, filename, currentSteamId, matches);
                     launch = new LaunchInfo();
+                    if (!isPwaLog) currentSteamId = "";
                     currentMap = null;
                     currentServerIp = null;
                     pendingRemoteIp = null;
@@ -1364,10 +1712,11 @@ namespace PWAStats
                     Match mDev = RenderDevRe.Match(body);
                     if (mDev.Success)
                     {
-                        FlushPending(ref pendingMatch, filename, steamId, matches);
+                        FlushPending(ref pendingMatch, filename, currentSteamId, matches);
                         launch = new LaunchInfo();
                         launch.gpu_name = mDev.Groups[1].Value.Trim();
                         launch.driver_ver = mDev.Groups[2].Value.Trim();
+                        if (!isPwaLog) currentSteamId = "";
                         currentMap = null;
                         currentServerIp = null;
                         pendingRemoteIp = null;
@@ -1426,7 +1775,7 @@ namespace PWAStats
                     Match mRc = RemoteConnectRe.Match(body);
                     if (mRc.Success)
                     {
-                        FlushPending(ref pendingMatch, filename, steamId, matches);
+                        FlushPending(ref pendingMatch, filename, currentSteamId, matches);
                         pendingRemoteIp = mRc.Groups[1].Value;
                         currentServerIp = mRc.Groups[1].Value;
                         pendingNet = null;
@@ -1443,7 +1792,7 @@ namespace PWAStats
                         string mapVal = mMap.Groups[1].Value.Trim();
                         if (mapVal.Length > 0 && mapVal != "<empty>")
                         {
-                            FlushPending(ref pendingMatch, filename, steamId, matches);
+                            FlushPending(ref pendingMatch, filename, currentSteamId, matches);
                             currentMap = mapVal;
                             if (pendingRemoteIp != null)
                             {
@@ -1467,7 +1816,8 @@ namespace PWAStats
                     NetInfo netData = ParseNetworkingBlock(lines, idx, out nextIdx);
                     if (pendingMatch != null)
                     {
-                        matches.Add(FinalizeMatch(filename, steamId, pendingMatch.launch, pendingMatch.map_name, pendingMatch.server_ip, pendingMatch.vprof, netData));
+                        string sid = !string.IsNullOrEmpty(pendingMatch.steam_id) ? pendingMatch.steam_id : currentSteamId;
+                        matches.Add(FinalizeMatch(filename, sid, pendingMatch.launch, pendingMatch.map_name, pendingMatch.server_ip, pendingMatch.vprof, netData));
                         pendingMatch = null;
                         pendingNet = null;
                         currentServerIp = null;
@@ -1483,14 +1833,14 @@ namespace PWAStats
                 if (body.IndexOf("[VProf] Summary of ", StringComparison.Ordinal) >= 0)
                 {
                     int nextIdx;
-                    VProfInfo vprof = ParseVProfBlock(lines, idx, baseDate, out nextIdx);
+                    VProfInfo vprof = ParseVProfBlock(lines, idx, baseDate, !isPwaLog, out nextIdx);
                     if (vprof != null)
                     {
-                        FlushPending(ref pendingMatch, filename, steamId, matches);
+                        FlushPending(ref pendingMatch, filename, currentSteamId, matches);
                         LaunchInfo snap = launch.Clone();
                         if (pendingNet != null)
                         {
-                            matches.Add(FinalizeMatch(filename, steamId, snap, currentMap, currentServerIp, vprof, pendingNet));
+                            matches.Add(FinalizeMatch(filename, currentSteamId, snap, currentMap, currentServerIp, vprof, pendingNet));
                             pendingNet = null;
                             currentServerIp = null;
                         }
@@ -1498,6 +1848,7 @@ namespace PWAStats
                         {
                             pendingMatch = new PendingMatch
                             {
+                                steam_id = currentSteamId,
                                 launch = snap,
                                 map_name = currentMap,
                                 server_ip = currentServerIp,
@@ -1512,7 +1863,7 @@ namespace PWAStats
                 idx++;
             }
 
-            FlushPending(ref pendingMatch, filename, steamId, matches);
+            FlushPending(ref pendingMatch, filename, currentSteamId, matches);
             return matches;
         }
     }
@@ -1523,6 +1874,7 @@ namespace PWAStats
         private readonly string _statePath;
         private readonly object _lock = new object();
         private PersistedState _state;
+        private bool _migratedOnLoad = false;
         private readonly Dictionary<string, MatchRecord> _matchesByUid = new Dictionary<string, MatchRecord>(StringComparer.Ordinal);
         private readonly Dictionary<int, MatchRecord> _matchesById = new Dictionary<int, MatchRecord>();
 
@@ -1595,7 +1947,12 @@ namespace PWAStats
             _matchesById.Clear();
 
             int maxId = 0;
-            List<CachedLogFile> ordered = _state.files.Values.OrderBy(f => f.filename ?? "", StringComparer.OrdinalIgnoreCase).ToList();
+            // Process pwa_*.log before console.log so filename-derived SteamID wins on duplicates.
+            List<CachedLogFile> ordered = _state.files.Values
+                .OrderBy(f => LogDiscover.IsPwaLogFile(f.filename ?? "") ? 0 : 1)
+                .ThenBy(f => f.filename ?? "", StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
             for (int fi = 0; fi < ordered.Count; fi++)
             {
                 CachedLogFile cf = ordered[fi];
@@ -1603,7 +1960,17 @@ namespace PWAStats
                 for (int mi = 0; mi < cf.matches.Count; mi++)
                 {
                     MatchRecord m = cf.matches[mi];
-                    if (m == null || string.IsNullOrEmpty(m.match_uid)) continue;
+                    if (m == null) continue;
+                    if (!string.IsNullOrEmpty(m.ended_at))
+                    {
+                        string canonUid = LogParser.ComputeMatchUid(m.ended_at, m.total_frames, m.avg_fps);
+                        if (!string.Equals(m.match_uid, canonUid, StringComparison.Ordinal))
+                        {
+                            m.match_uid = canonUid;
+                            _migratedOnLoad = true;
+                        }
+                    }
+                    if (string.IsNullOrEmpty(m.match_uid)) continue;
                     if (m.anomalies == null) m.anomalies = new List<string>();
                     if (m.net_hist == null) m.net_hist = new Dictionary<string, Dictionary<string, double>>();
                     if (m.vprof_details == null) m.vprof_details = new List<VProfDetail>();
@@ -1612,6 +1979,12 @@ namespace PWAStats
                     if (_matchesByUid.TryGetValue(m.match_uid, out existing))
                     {
                         m.id = existing.id;
+                        if (m.id > maxId) maxId = m.id;
+                        if (string.IsNullOrEmpty(existing.steam_id) && !string.IsNullOrEmpty(m.steam_id))
+                        {
+                            _matchesByUid[m.match_uid] = m;
+                            _matchesById[m.id] = m;
+                        }
                     }
                     else
                     {
@@ -1619,10 +1992,10 @@ namespace PWAStats
                         {
                             m.id = _state.next_match_id++;
                         }
+                        if (m.id > maxId) maxId = m.id;
+                        _matchesByUid[m.match_uid] = m;
+                        _matchesById[m.id] = m;
                     }
-                    if (m.id > maxId) maxId = m.id;
-                    _matchesByUid[m.match_uid] = m;
-                    _matchesById[m.id] = m;
                 }
             }
             if (_state.next_match_id <= maxId) _state.next_match_id = maxId + 1;
@@ -1658,19 +2031,46 @@ namespace PWAStats
             }
         }
 
+        public void UpdateFileStatPreserveMatches(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            lock (_lock)
+            {
+                try
+                {
+                    FileInfo fi = new FileInfo(path);
+                    CachedLogFile prev;
+                    if (_state.files.TryGetValue(path, out prev))
+                    {
+                        prev.file_size = fi.Length;
+                        prev.mtime_utc_ticks = fi.LastWriteTimeUtc.Ticks;
+                        prev.parsed_at = NowStr();
+                        SaveLocked();
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
         public SyncSummary SyncLogDir(string logDir, bool force)
         {
             Stopwatch sw = Stopwatch.StartNew();
-            List<string> paths = LogDiscover.ListPwaLogs(logDir);
+            List<string> paths = LogDiscover.ListSupportedLogs(logDir);
             paths.Sort(delegate(string a, string b)
             {
+                int pa = LogDiscover.IsPwaLogFile(a) ? 0 : 1;
+                int pb = LogDiscover.IsPwaLogFile(b) ? 0 : 1;
+                if (pa != pb) return pa.CompareTo(pb);
                 return string.Compare(Path.GetFileName(a), Path.GetFileName(b), StringComparison.OrdinalIgnoreCase);
             });
 
             int filesTotal = paths.Count;
             int filesParsed = 0;
             int matchesAdded = 0;
-            bool changed = false;
+            bool changed = _migratedOnLoad;
+            _migratedOnLoad = false;
 
             lock (_lock)
             {
@@ -1695,7 +2095,8 @@ namespace PWAStats
                     }
 
                     CachedLogFile prev;
-                    if (!force && _state.files.TryGetValue(path, out prev) &&
+                    bool hasPrev = _state.files.TryGetValue(path, out prev);
+                    if (!force && hasPrev &&
                         prev.file_size == fsize && prev.mtime_utc_ticks == mtimeTicks)
                     {
                         continue;
@@ -1714,22 +2115,48 @@ namespace PWAStats
                     filesParsed++;
                     changed = true;
 
+                    // Merge newly parsed matches with previously cached matches for archive preservation.
+                    List<MatchRecord> merged = new List<MatchRecord>();
+                    Dictionary<string, int> mergedIdx = new Dictionary<string, int>(StringComparer.Ordinal);
+                    if (hasPrev && prev.matches != null)
+                    {
+                        for (int pi = 0; pi < prev.matches.Count; pi++)
+                        {
+                            MatchRecord pm = prev.matches[pi];
+                            if (pm == null || string.IsNullOrEmpty(pm.match_uid)) continue;
+                            if (!mergedIdx.ContainsKey(pm.match_uid))
+                            {
+                                mergedIdx[pm.match_uid] = merged.Count;
+                                merged.Add(pm);
+                            }
+                        }
+                    }
+
                     for (int mi = 0; mi < parsed.Count; mi++)
                     {
                         MatchRecord m = parsed[mi];
-                        MatchRecord existing;
-                        if (_matchesByUid.TryGetValue(m.match_uid, out existing))
+                        MatchRecord existingGlobal;
+                        if (_matchesByUid.TryGetValue(m.match_uid, out existingGlobal))
                         {
-                            m.id = existing.id;
+                            m.id = existingGlobal.id;
                         }
-                        else
+                        else if (!existingUids.Contains(m.match_uid))
                         {
                             m.id = _state.next_match_id++;
                             matchesAdded++;
                             existingUids.Add(m.match_uid);
                         }
-                        _matchesByUid[m.match_uid] = m;
-                        _matchesById[m.id] = m;
+
+                        int slot;
+                        if (mergedIdx.TryGetValue(m.match_uid, out slot))
+                        {
+                            merged[slot] = m;
+                        }
+                        else
+                        {
+                            mergedIdx[m.match_uid] = merged.Count;
+                            merged.Add(m);
+                        }
                     }
 
                     _state.files[path] = new CachedLogFile
@@ -1739,8 +2166,19 @@ namespace PWAStats
                         file_size = fsize,
                         mtime_utc_ticks = mtimeTicks,
                         parsed_at = nowStr,
-                        matches = parsed
+                        matches = merged
                     };
+
+                    // Keep _matchesByUid current for subsequent files in the same sync pass.
+                    for (int mi = 0; mi < merged.Count; mi++)
+                    {
+                        MatchRecord m = merged[mi];
+                        if (!_matchesByUid.ContainsKey(m.match_uid))
+                        {
+                            _matchesByUid[m.match_uid] = m;
+                            _matchesById[m.id] = m;
+                        }
+                    }
                 }
 
                 string prevLogDir;
@@ -2263,6 +2701,84 @@ namespace PWAStats
                 Store.SetSetting("log_dir", LogDir);
                 Store.SetSetting("log_source", LogSource);
                 LastSync = Store.SyncLogDir(LogDir, false);
+                return true;
+            }
+        }
+
+        public LogDiagnostics GetLogDiagnostics()
+        {
+            LogDiagnostics diag = LogDiscover.InspectSteamLaunchOptions();
+            string dir;
+            lock (_lock)
+            {
+                dir = LogDir;
+            }
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
+                diag.pwa_log_count = LogDiscover.ListPwaLogs(dir).Count;
+                string consolePath = Path.Combine(dir, "console.log");
+                if (File.Exists(consolePath))
+                {
+                    try
+                    {
+                        FileInfo fi = new FileInfo(consolePath);
+                        diag.has_console_log = true;
+                        diag.console_log_path = consolePath;
+                        diag.console_log_size_bytes = fi.Length;
+                        diag.console_log_size_mb = Math.Round(fi.Length / (1024.0 * 1024.0), 2, MidpointRounding.AwayFromZero);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            return diag;
+        }
+
+        public bool ClearConsoleLog(out string error)
+        {
+            lock (_lock)
+            {
+                error = null;
+                if (string.IsNullOrEmpty(LogDir) || !Directory.Exists(LogDir))
+                {
+                    error = "当前未配置有效的 CS2 日志目录。";
+                    return false;
+                }
+                string consolePath = Path.Combine(LogDir, "console.log");
+                if (!File.Exists(consolePath))
+                {
+                    error = "未找到 console.log 文件。";
+                    return false;
+                }
+
+                // Archive all matches safely into state.json before truncating.
+                LastSync = Store.SyncLogDir(LogDir, false);
+
+                try
+                {
+                    using (FileStream fs = new FileStream(consolePath, FileMode.Truncate, FileAccess.Write, FileShare.ReadWrite))
+                    {
+                        fs.SetLength(0);
+                    }
+                }
+                catch (IOException)
+                {
+                    error = "console.log 正被 CS2 占用，请先退出游戏后再清理。";
+                    return false;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    error = "没有权限清理 console.log，请检查文件只读属性或权限。";
+                    return false;
+                }
+                catch (Exception ex)
+                {
+                    error = "清理 console.log 失败：" + ex.Message;
+                    return false;
+                }
+
+                Store.UpdateFileStatPreserveMatches(consolePath);
                 return true;
             }
         }

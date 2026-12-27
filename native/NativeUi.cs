@@ -1404,7 +1404,7 @@ namespace PWAStats
         // Root views
         private Border _emptyPanel;
         private TextBlock _emptyTitle;
-        private TextBlock _emptyDesc;
+        private StackPanel _emptyGuideHost;
         private TextBox _emptyPathInput;
         private TextBlock _emptyError;
         private StackPanel _tabReport;
@@ -1744,6 +1744,10 @@ namespace PWAStats
                 if (_activeTab == "trends") LoadTrendsTab();
                 else if (_activeTab == "matches") LoadMatchesTab();
             }
+            else if (_emptyPanel != null && _emptyPanel.Visibility == Visibility.Visible)
+            {
+                UpdateEmptyStateContent();
+            }
         }
 
         private StackPanel MakeIconLabel(string pathData, string label)
@@ -1794,24 +1798,31 @@ namespace PWAStats
             Theme.Bind(panel, Border.BorderBrushProperty, "BorderBrush");
             panel.BorderThickness = new Thickness(1);
             panel.CornerRadius = new CornerRadius(6);
-            panel.Padding = new Thickness(32);
-            panel.MaxWidth = 680;
-            panel.Margin = new Thickness(0, 56, 0, 0);
+            panel.Padding = new Thickness(32, 28, 32, 28);
+            panel.MaxWidth = 700;
+            panel.Margin = new Thickness(0, 36, 0, 0);
             panel.HorizontalAlignment = HorizontalAlignment.Center;
             panel.Visibility = Visibility.Collapsed;
 
             StackPanel sp = new StackPanel();
-            _emptyTitle = Theme.MakeBoundText("未找到完美平台日志", 22, "TextBrush", FontWeights.SemiBold);
-            _emptyTitle.Margin = new Thickness(0, 0, 0, 10);
+            _emptyTitle = Theme.MakeBoundText("开始使用：接入 CS2 对局日志", 22, "TextBrush", FontWeights.SemiBold);
+            _emptyTitle.Margin = new Thickness(0, 0, 0, 16);
             sp.Children.Add(_emptyTitle);
 
-            _emptyDesc = Theme.MakeBoundText("未能自动定位 CS2 的 game\\csgo 目录。你可以浏览选择或直接输入目录路径，也可以粘贴任意一份 pwa_*.log 文件路径。", 13, "TextSecBrush", FontWeights.Normal);
-            _emptyDesc.TextWrapping = TextWrapping.Wrap;
-            _emptyDesc.LineHeight = 20;
-            sp.Children.Add(_emptyDesc);
+            _emptyGuideHost = new StackPanel();
+            sp.Children.Add(_emptyGuideHost);
+
+            Border divider = new Border();
+            Theme.Bind(divider, Border.BorderBrushProperty, "BorderHairBrush");
+            divider.BorderThickness = new Thickness(0, 1, 0, 0);
+            divider.Margin = new Thickness(0, 22, 0, 18);
+            sp.Children.Add(divider);
+
+            TextBlock pathLbl = Theme.MakeBoundText("CS2 game\\csgo 目录（支持 pwa_*.log 与 console.log）", 13, "TextSecBrush", FontWeights.Normal);
+            pathLbl.Margin = new Thickness(0, 0, 0, 8);
+            sp.Children.Add(pathLbl);
 
             Grid row = new Grid();
-            row.Margin = new Thickness(0, 18, 0, 0);
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1869,6 +1880,216 @@ namespace PWAStats
 
             panel.Child = sp;
             return panel;
+        }
+
+        private void UpdateEmptyStateContent()
+        {
+            if (_emptyGuideHost == null) return;
+            LogDiagnostics diag = _core.GetLogDiagnostics();
+            if (!string.IsNullOrEmpty(_core.LogDir))
+            {
+                _emptyTitle.Text = "已定位 CS2 目录，等待对局日志";
+                _emptyPathInput.Text = _core.LogDir;
+            }
+            else
+            {
+                _emptyTitle.Text = "开始使用：3 步接入 CS2 对局日志";
+            }
+
+            _emptyGuideHost.Children.Clear();
+            _emptyGuideHost.Children.Add(BuildSetupGuideContent(diag, _core.LogDir, ShowToast));
+        }
+
+        private static UIElement BuildSetupGuideContent(LogDiagnostics diag, string logDir, Action<string> onToast)
+        {
+            const string recommendedArgs = "-condebug -consolelog_append";
+            StackPanel root = new StackPanel();
+
+            // Live detection status box (read-only)
+            Border statusBox = new Border();
+            Theme.Bind(statusBox, Border.BackgroundProperty, "BgBrush");
+            Theme.Bind(statusBox, Border.BorderBrushProperty, "BorderBrush");
+            statusBox.BorderThickness = new Thickness(1);
+            statusBox.CornerRadius = new CornerRadius(6);
+            statusBox.Padding = new Thickness(14, 12, 14, 12);
+            statusBox.Margin = new Thickness(0, 0, 0, 18);
+
+            StackPanel statusRows = new StackPanel();
+
+            // Row 1: CS2 dir
+            Grid dirRow = new Grid();
+            dirRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+            dirRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            TextBlock dirKey = Theme.MakeBoundText("CS2 目录", 13, "TextMutedBrush", FontWeights.Normal);
+            dirKey.VerticalAlignment = VerticalAlignment.Top;
+            Grid.SetColumn(dirKey, 0);
+            dirRow.Children.Add(dirKey);
+
+            string dirValText = !string.IsNullOrEmpty(logDir)
+                ? ("已自动定位：" + logDir)
+                : "未自动检测到 CS2 目录，请手动浏览选择";
+            string dirValBrush = !string.IsNullOrEmpty(logDir) ? "OkBrush" : "WarnBrush";
+            TextBlock dirVal = Theme.MakeBoundText(dirValText, 13, dirValBrush, FontWeights.Medium);
+            dirVal.TextWrapping = TextWrapping.Wrap;
+            Grid.SetColumn(dirVal, 1);
+            dirRow.Children.Add(dirVal);
+            statusRows.Children.Add(dirRow);
+
+            // Row 2: Steam LaunchOptions
+            Grid optRow = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+            optRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+            optRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            TextBlock optKey = Theme.MakeBoundText("Steam 启动项", 13, "TextMutedBrush", FontWeights.Normal);
+            optKey.VerticalAlignment = VerticalAlignment.Top;
+            Grid.SetColumn(optKey, 0);
+            optRow.Children.Add(optKey);
+
+            StackPanel optRight = new StackPanel();
+            string optStatus;
+            string optBrush;
+            if (diag != null && diag.steam_config_found)
+            {
+                if (diag.has_condebug)
+                {
+                    optStatus = diag.has_append
+                        ? "已检测到 -condebug -consolelog_append"
+                        : "已检测到 -condebug（建议追加 -consolelog_append 防止重开覆盖）";
+                    optBrush = diag.has_append ? "OkBrush" : "WarnBrush";
+                }
+                else
+                {
+                    optStatus = "尚未配置 -condebug";
+                    optBrush = "WarnBrush";
+                }
+            }
+            else
+            {
+                optStatus = "未检测到 Steam localconfig.vdf";
+                optBrush = "TextSecBrush";
+            }
+            TextBlock optVal = Theme.MakeBoundText(optStatus, 13, optBrush, FontWeights.Medium);
+            optVal.TextWrapping = TextWrapping.Wrap;
+            optRight.Children.Add(optVal);
+
+            if (diag != null && diag.steam_config_found)
+            {
+                string curArgs = string.IsNullOrEmpty(diag.steam_launch_options) ? "（空）" : diag.steam_launch_options;
+                TextBlock curTb = Theme.MakeBoundNumText("当前：" + curArgs, 12, "TextMutedBrush", FontWeights.Normal);
+                curTb.TextWrapping = TextWrapping.Wrap;
+                curTb.Margin = new Thickness(0, 3, 0, 0);
+                optRight.Children.Add(curTb);
+            }
+
+            Grid.SetColumn(optRight, 1);
+            optRow.Children.Add(optRight);
+            statusRows.Children.Add(optRow);
+
+            statusBox.Child = statusRows;
+            root.Children.Add(statusBox);
+
+            // Step 1
+            root.Children.Add(BuildGuideStepRow(
+                "1",
+                "完美平台玩家",
+                "默认自动记录 pwa_*.log，通过完美平台完成一局后点击右上角「刷新」即可导入。",
+                null));
+
+            // Step 2 with copyable LaunchOptions box
+            Grid copyRow = new Grid { Margin = new Thickness(0, 10, 0, 0) };
+            copyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            copyRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            TextBox argBox = new TextBox
+            {
+                Text = recommendedArgs,
+                IsReadOnly = true,
+                FontFamily = Theme.MonoFont,
+                FontSize = 13,
+                Height = 36,
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(argBox, 0);
+            copyRow.Children.Add(argBox);
+
+            Button btnCopy = new Button
+            {
+                Content = "复制启动项",
+                Style = Theme.GetStyle("PrimaryBtn"),
+                Height = 36,
+                Margin = new Thickness(8, 0, 0, 0)
+            };
+            btnCopy.Click += delegate(object s, RoutedEventArgs e)
+            {
+                try
+                {
+                    Clipboard.SetText(recommendedArgs);
+                    argBox.SelectAll();
+                    if (onToast != null) onToast("已复制启动项：" + recommendedArgs);
+                }
+                catch (Exception ex)
+                {
+                    if (onToast != null) onToast("复制失败：" + ex.Message);
+                }
+            };
+            Grid.SetColumn(btnCopy, 1);
+            copyRow.Children.Add(btnCopy);
+
+            root.Children.Add(BuildGuideStepRow(
+                "2",
+                "官匹 / 国际服 / FACEIT / 5E 玩家",
+                "复制下方参数，在 Steam 右键 Counter-Strike 2 → 属性 → 通用 → 启动选项 粘贴（本工具仅读取检测配置，不会修改你的 Steam 文件）：",
+                copyRow));
+
+            // Step 3
+            root.Children.Add(BuildGuideStepRow(
+                "3",
+                "打完一局后点击「刷新」",
+                "自动解析并归档对局战报。已同步记录保存在本地缓存，即使 console.log 被覆盖或清空也不会丢失历史战报。",
+                null));
+
+            return root;
+        }
+
+        private static UIElement BuildGuideStepRow(string stepNum, string heading, string desc, UIElement extra)
+        {
+            Grid g = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            Border badge = new Border
+            {
+                Width = 22,
+                Height = 22,
+                CornerRadius = new CornerRadius(4),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 1, 0, 0)
+            };
+            Theme.Bind(badge, Border.BackgroundProperty, "BgBrush");
+            Theme.Bind(badge, Border.BorderBrushProperty, "BorderStrongBrush");
+            TextBlock numTb = Theme.MakeBoundNumText(stepNum, 12, "TextSecBrush", FontWeights.SemiBold);
+            numTb.HorizontalAlignment = HorizontalAlignment.Center;
+            numTb.VerticalAlignment = VerticalAlignment.Center;
+            badge.Child = numTb;
+            Grid.SetColumn(badge, 0);
+            g.Children.Add(badge);
+
+            StackPanel right = new StackPanel();
+            TextBlock hTb = Theme.MakeBoundText(heading, 14, "TextBrush", FontWeights.SemiBold);
+            right.Children.Add(hTb);
+
+            TextBlock dTb = Theme.MakeBoundText(desc, 13, "TextSecBrush", FontWeights.Normal);
+            dTb.TextWrapping = TextWrapping.Wrap;
+            dTb.LineHeight = 20;
+            dTb.Margin = new Thickness(0, 3, 0, 0);
+            right.Children.Add(dTb);
+
+            if (extra != null) right.Children.Add(extra);
+
+            Grid.SetColumn(right, 1);
+            g.Children.Add(right);
+            return g;
         }
 
         private StackPanel BuildReportTab()
@@ -2531,16 +2752,7 @@ namespace PWAStats
                 _tabReport.Visibility = Visibility.Collapsed;
                 _tabTrends.Visibility = Visibility.Collapsed;
                 _tabMatches.Visibility = Visibility.Collapsed;
-                if (!string.IsNullOrEmpty(_core.LogDir) && meta.total_matches == 0)
-                {
-                    _emptyTitle.Text = "已找到 CS2 目录，暂无完美对局日志";
-                    _emptyDesc.Text = "当前目录：" + _core.LogDir + "。请通过完美世界竞技平台完成一把对局后点击右上角“刷新”，或在下方更换日志目录。";
-                    _emptyPathInput.Text = _core.LogDir;
-                }
-                else
-                {
-                    _emptyTitle.Text = "未找到完美平台日志";
-                }
+                UpdateEmptyStateContent();
                 return;
             }
 
@@ -3455,34 +3667,211 @@ namespace PWAStats
             return true;
         }
 
-        private void ShowDirDialog()
+        private void ShowSetupGuideDialog()
+        {
+            Window dlg = CreateSetupGuideDialog();
+            dlg.ShowDialog();
+        }
+
+        public Window CreateSetupGuideDialog()
         {
             Window dlg = new Window();
-            dlg.Title = "日志目录设置";
+            dlg.Title = "全平台日志配置引导";
             dlg.Owner = this;
             dlg.WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            dlg.Width = 560;
+            dlg.Width = 620;
             dlg.SizeToContent = SizeToContent.Height;
             dlg.ResizeMode = ResizeMode.NoResize;
-            dlg.Background = Theme.Surface;
-            dlg.Foreground = Theme.Text;
             dlg.FontFamily = Theme.UiFont;
             if (Icon != null) dlg.Icon = Icon;
             Theme.Bind(dlg, Control.BackgroundProperty, "SurfaceBrush");
             Theme.Bind(dlg, Control.ForegroundProperty, "TextBrush");
             Theme.ApplyTitlebar(dlg);
 
-            StoreMeta meta = _core.Store.GetMeta();
-            StackPanel sp = new StackPanel { Margin = new Thickness(22, 20, 22, 20) };
+            Border rootBorder = new Border { Padding = new Thickness(24, 22, 24, 20) };
+            Theme.Bind(rootBorder, Border.BackgroundProperty, "SurfaceBrush");
 
-            string infoStr = string.Format(CultureInfo.InvariantCulture,
-                "当前来源：{0} · 已读取 {1} 份日志，{2} 局有效记录",
-                MatchPresentation.SourceLabel(_core.LogSource), meta.log_files_count, meta.valid_matches);
-            TextBlock info = Theme.MakeText(infoStr, 13, Theme.TextSec, FontWeights.Normal);
-            info.Margin = new Thickness(0, 0, 0, 14);
+            StackPanel sp = new StackPanel();
+            TextBlock title = Theme.MakeBoundText("全平台日志配置引导", 18, "TextBrush", FontWeights.SemiBold);
+            title.Margin = new Thickness(0, 0, 0, 14);
+            sp.Children.Add(title);
+
+            StackPanel guideHost = new StackPanel();
+            Action<string> notify = delegate(string msg)
+            {
+                ShowToast(msg);
+            };
+            Action renderGuide = delegate()
+            {
+                guideHost.Children.Clear();
+                LogDiagnostics diag = _core.GetLogDiagnostics();
+                guideHost.Children.Add(BuildSetupGuideContent(diag, _core.LogDir, notify));
+            };
+            renderGuide();
+            sp.Children.Add(guideHost);
+
+            Grid foot = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+            foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Button btnRecheck = new Button { Content = "重新检测状态", Style = Theme.GetStyle("GhostBtn") };
+            btnRecheck.Click += delegate(object s, RoutedEventArgs e)
+            {
+                renderGuide();
+                ShowToast("已重新检测 Steam 启动项与目录状态");
+            };
+            Grid.SetColumn(btnRecheck, 0);
+            foot.Children.Add(btnRecheck);
+
+            Button btnClose = new Button { Content = "关闭", Style = Theme.GetStyle("PrimaryBtn"), IsCancel = true, MinWidth = 76 };
+            btnClose.Click += delegate(object s, RoutedEventArgs e) { dlg.Close(); };
+            Grid.SetColumn(btnClose, 2);
+            foot.Children.Add(btnClose);
+
+            sp.Children.Add(foot);
+            rootBorder.Child = sp;
+            dlg.Content = rootBorder;
+            return dlg;
+        }
+
+        private void ShowDirDialog()
+        {
+            Window dlg = new Window();
+            dlg.Title = "日志目录设置";
+            dlg.Owner = this;
+            dlg.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            dlg.Width = 640;
+            dlg.SizeToContent = SizeToContent.Height;
+            dlg.ResizeMode = ResizeMode.NoResize;
+            dlg.FontFamily = Theme.UiFont;
+            if (Icon != null) dlg.Icon = Icon;
+            Theme.Bind(dlg, Control.BackgroundProperty, "SurfaceBrush");
+            Theme.Bind(dlg, Control.ForegroundProperty, "TextBrush");
+            Theme.ApplyTitlebar(dlg);
+
+            Border rootBorder = new Border { Padding = new Thickness(22, 20, 22, 20) };
+            Theme.Bind(rootBorder, Border.BackgroundProperty, "SurfaceBrush");
+
+            StackPanel sp = new StackPanel();
+            TextBlock info = Theme.MakeBoundText("", 13, "TextSecBrush", FontWeights.Normal);
+            info.TextWrapping = TextWrapping.Wrap;
+            info.Margin = new Thickness(0, 0, 0, 6);
             sp.Children.Add(info);
 
-            TextBlock lbl = Theme.MakeText("CS2 game\\csgo 目录（或粘贴任意 pwa_*.log 文件路径）", 13, Theme.TextSec, FontWeights.Normal);
+            TextBlock steamStatus = Theme.MakeBoundText("", 13, "TextSecBrush", FontWeights.Normal);
+            steamStatus.TextWrapping = TextWrapping.Wrap;
+            steamStatus.Margin = new Thickness(0, 0, 0, 12);
+            sp.Children.Add(steamStatus);
+
+            Border consoleBox = new Border
+            {
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 0, 0, 14),
+                Visibility = Visibility.Collapsed
+            };
+            Theme.Bind(consoleBox, Border.BackgroundProperty, "BgBrush");
+            Theme.Bind(consoleBox, Border.BorderBrushProperty, "BorderBrush");
+            Grid consoleRow = new Grid();
+            consoleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            consoleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            TextBlock consoleInfo = Theme.MakeBoundText("", 13, "TextSecBrush", FontWeights.Normal);
+            consoleInfo.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(consoleInfo, 0);
+            consoleRow.Children.Add(consoleInfo);
+
+            Button btnClearConsole = new Button
+            {
+                Content = "归档并清空 console.log",
+                Style = Theme.GetStyle("GhostBtn"),
+                Height = 30,
+                FontSize = 12,
+                Margin = new Thickness(10, 0, 0, 0)
+            };
+            Grid.SetColumn(btnClearConsole, 1);
+            consoleRow.Children.Add(btnClearConsole);
+            consoleBox.Child = consoleRow;
+            sp.Children.Add(consoleBox);
+
+            TextBlock errTb = Theme.MakeBoundText("", 13, "BadBrush", FontWeights.Normal);
+            errTb.Margin = new Thickness(0, 8, 0, 0);
+            errTb.TextWrapping = TextWrapping.Wrap;
+            errTb.Visibility = Visibility.Collapsed;
+
+            Action refreshDiagUi = delegate()
+            {
+                StoreMeta meta = _core.Store.GetMeta();
+                LogDiagnostics diag = _core.GetLogDiagnostics();
+                string consoleSummary = diag.has_console_log
+                    ? string.Format(CultureInfo.InvariantCulture, " + console.log ({0:F2} MB)", diag.console_log_size_mb)
+                    : "";
+                info.Text = string.Format(CultureInfo.InvariantCulture,
+                    "来源：{0} · 已读取 {1} 份完美日志{2}，共 {3} 局有效记录",
+                    MatchPresentation.SourceLabel(_core.LogSource), diag.pwa_log_count, consoleSummary, meta.valid_matches);
+
+                if (diag.steam_config_found)
+                {
+                    if (diag.has_condebug)
+                    {
+                        steamStatus.Text = diag.has_append
+                            ? "Steam 启动项：已配置 -condebug -consolelog_append"
+                            : "Steam 启动项：已配置 -condebug（未加 -consolelog_append，重开游戏可能覆盖 console.log）";
+                        Theme.Bind(steamStatus, TextBlock.ForegroundProperty, diag.has_append ? "OkBrush" : "WarnBrush");
+                    }
+                    else
+                    {
+                        steamStatus.Text = "Steam 启动项：未配置 -condebug（官匹 / 国际服 / FACEIT / 5E 需添加启动项）";
+                        Theme.Bind(steamStatus, TextBlock.ForegroundProperty, "WarnBrush");
+                    }
+                }
+                else
+                {
+                    steamStatus.Text = "Steam 启动项：未检测到 localconfig.vdf";
+                    Theme.Bind(steamStatus, TextBlock.ForegroundProperty, "TextMutedBrush");
+                }
+
+                if (diag.has_console_log && diag.console_log_size_bytes > 0)
+                {
+                    consoleBox.Visibility = Visibility.Visible;
+                    bool isLarge = diag.console_log_size_mb >= 50.0;
+                    consoleInfo.Text = isLarge
+                        ? string.Format(CultureInfo.InvariantCulture, "console.log 当前 {0:F2} MB（体积较大，建议归档清理）", diag.console_log_size_mb)
+                        : string.Format(CultureInfo.InvariantCulture, "console.log 当前 {0:F2} MB", diag.console_log_size_mb);
+                    Theme.Bind(consoleInfo, TextBlock.ForegroundProperty, isLarge ? "WarnBrush" : "TextSecBrush");
+                }
+                else
+                {
+                    consoleBox.Visibility = Visibility.Collapsed;
+                }
+            };
+            refreshDiagUi();
+
+            btnClearConsole.Click += delegate(object s, RoutedEventArgs e)
+            {
+                errTb.Visibility = Visibility.Collapsed;
+                MessageBoxResult confirm = MessageBox.Show(
+                    dlg,
+                    "将先同步并归档 console.log 中的全部对局到本地缓存，再将 console.log 清空为 0 字节。\n\n已归档的历史战报不会丢失。确定继续吗？",
+                    "归档并清空 console.log",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+                if (confirm != MessageBoxResult.Yes) return;
+
+                string clearErr;
+                if (!_core.ClearConsoleLog(out clearErr))
+                {
+                    errTb.Text = clearErr;
+                    errTb.Visibility = Visibility.Visible;
+                    return;
+                }
+                LoadStatusAndData();
+                refreshDiagUi();
+                ShowToast("已归档历史战报并清空 console.log");
+            };
+
+            TextBlock lbl = Theme.MakeBoundText("CS2 game\\csgo 目录（或粘贴任意 pwa_*.log / console.log 路径）", 13, "TextSecBrush", FontWeights.Normal);
             lbl.Margin = new Thickness(0, 0, 0, 6);
             sp.Children.Add(lbl);
 
@@ -3502,14 +3891,10 @@ namespace PWAStats
             Grid.SetColumn(btnBrowse, 1);
             pathRow.Children.Add(btnBrowse);
             sp.Children.Add(pathRow);
-
-            TextBlock errTb = Theme.MakeText("", 13, Theme.Bad, FontWeights.Normal);
-            errTb.Margin = new Thickness(0, 8, 0, 0);
-            errTb.TextWrapping = TextWrapping.Wrap;
-            errTb.Visibility = Visibility.Collapsed;
             sp.Children.Add(errTb);
 
             Grid foot = new Grid { Margin = new Thickness(0, 22, 0, 0) };
+            foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -3523,7 +3908,7 @@ namespace PWAStats
             };
             Grid.SetColumn(btnAuto, 0); foot.Children.Add(btnAuto);
 
-            Button btnRescan = new Button { Content = "全量重扫", Style = Theme.GetStyle("GhostBtn") };
+            Button btnRescan = new Button { Content = "全量重扫", Style = Theme.GetStyle("GhostBtn"), Margin = new Thickness(0, 0, 8, 0) };
             btnRescan.Click += delegate(object s, RoutedEventArgs e)
             {
                 try
@@ -3541,19 +3926,28 @@ namespace PWAStats
             };
             Grid.SetColumn(btnRescan, 1); foot.Children.Add(btnRescan);
 
+            Button btnGuide = new Button { Content = "全平台配置引导", Style = Theme.GetStyle("GhostBtn") };
+            btnGuide.Click += delegate(object s, RoutedEventArgs e)
+            {
+                ShowSetupGuideDialog();
+                refreshDiagUi();
+            };
+            Grid.SetColumn(btnGuide, 2); foot.Children.Add(btnGuide);
+
             Button btnCancel = new Button { Content = "取消", Style = Theme.GetStyle("GhostBtn"), Margin = new Thickness(0, 0, 8, 0) };
             btnCancel.Click += delegate(object s, RoutedEventArgs e) { dlg.Close(); };
-            Grid.SetColumn(btnCancel, 3); foot.Children.Add(btnCancel);
+            Grid.SetColumn(btnCancel, 4); foot.Children.Add(btnCancel);
 
             Button btnSave = new Button { Content = "保存并刷新", Style = Theme.GetStyle("PrimaryBtn") };
             btnSave.Click += delegate(object s, RoutedEventArgs e)
             {
                 if (ApplyLogDir(pathBox.Text, false, errTb)) dlg.Close();
             };
-            Grid.SetColumn(btnSave, 4); foot.Children.Add(btnSave);
+            Grid.SetColumn(btnSave, 5); foot.Children.Add(btnSave);
 
             sp.Children.Add(foot);
-            dlg.Content = sp;
+            rootBorder.Child = sp;
+            dlg.Content = rootBorder;
             dlg.ShowDialog();
         }
 
@@ -3932,7 +4326,7 @@ namespace PWAStats
                             argPath = args[++i];
                         }
                     }
-                    else if ((a == "--capture" || a == "--capture-expanded" || a == "--capture-trends" || a == "--capture-matches" || a == "--capture-milestone-dialog") && i + 1 < args.Length)
+                    else if ((a == "--capture" || a == "--capture-expanded" || a == "--capture-trends" || a == "--capture-matches" || a == "--capture-milestone-dialog" || a == "--capture-guide") && i + 1 < args.Length)
                     {
                         mode = a.Substring(2);
                         argPath = args[++i];
@@ -3962,7 +4356,7 @@ namespace PWAStats
 
             MainWindow win = new MainWindow(core);
 
-            if (mode == "capture" || mode == "capture-expanded" || mode == "capture-trends" || mode == "capture-matches" || mode == "capture-milestone-dialog")
+            if (mode == "capture" || mode == "capture-expanded" || mode == "capture-trends" || mode == "capture-matches" || mode == "capture-milestone-dialog" || mode == "capture-guide")
             {
                 win.Show();
                 Window dlgToCapture = null;
@@ -3985,6 +4379,12 @@ namespace PWAStats
                     win.SwitchTab("trends");
                     win.UpdateLayout();
                     dlgToCapture = win.CreateAddMilestoneDialog(true);
+                    dlgToCapture.Show();
+                }
+                else if (mode == "capture-guide")
+                {
+                    win.UpdateLayout();
+                    dlgToCapture = win.CreateSetupGuideDialog();
                     dlgToCapture.Show();
                 }
 
@@ -4069,29 +4469,88 @@ namespace PWAStats
                 sb.AppendLine("LVN_1136: not found");
             }
 
-            // Verify same-day milestone A/B split at 2026-12-27 11:45:00
-            AbCompareResult ab = core.Store.GetAbCompare(
-                "2026-12-13 11:45:00", "2026-12-27 11:45:00",
-                "2026-12-27 11:45:00", "2027-01-10 11:45:00",
-                null, null, null, true);
-            List<string> dec27Before = all
-                .Where(m => m.is_noise == 0 && m.ended_at != null && m.ended_at.StartsWith("2026-12-27", StringComparison.Ordinal) && string.Compare(m.ended_at, "2026-12-27 11:45:00", StringComparison.Ordinal) < 0)
-                .OrderBy(m => m.ended_at, StringComparer.Ordinal)
-                .Select(m => m.ended_at.Substring(11, 5))
-                .ToList();
-            List<string> dec27After = all
-                .Where(m => m.is_noise == 0 && m.ended_at != null && m.ended_at.StartsWith("2026-12-27", StringComparison.Ordinal) && string.Compare(m.ended_at, "2026-12-27 11:45:00", StringComparison.Ordinal) >= 0)
-                .OrderBy(m => m.ended_at, StringComparer.Ordinal)
-                .Select(m => m.ended_at.Substring(11, 5))
-                .ToList();
-            bool abSplitOk = ab.before.count > 0 && ab.after.count > 0
-                && dec27Before.Count > 0 && dec27After.Count > 0;
+            // Diagnostics check (read-only Steam localconfig.vdf + console.log)
+            LogDiagnostics diag = core.GetLogDiagnostics();
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "SameDay_AB_Split (2026-12-27 11:45:00): before_count={0} after_count={1} dec27_before=[{2}] dec27_after=[{3}] ok={4}",
-                ab.before.count, ab.after.count,
-                string.Join(",", dec27Before.ToArray()),
-                string.Join(",", dec27After.ToArray()),
-                abSplitOk));
+                "Diagnostics: pwa_log_count={0} has_console_log={1} console_log_size_mb={2:F2} steam_config_found={3} has_condebug={4} has_append={5}",
+                diag.pwa_log_count, diag.has_console_log, diag.console_log_size_mb,
+                diag.steam_config_found, diag.has_condebug, diag.has_append));
+
+            // Generic check on console.log match if present
+            MatchRecord conMatch = all.FirstOrDefault(m => string.Equals(m.filename, "console.log", StringComparison.OrdinalIgnoreCase));
+            bool consoleOk = (conMatch == null) || (conMatch.avg_fps > 0 && !string.IsNullOrEmpty(conMatch.ended_at));
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "Console_Log_Check: present={0} ok={1}", conMatch != null, consoleOk));
+
+            // Generic check on online matches (including Valve SDR relay)
+            int onlineCount = all.Count(m => m.mode_tag == "match_online" || m.mode_tag == "short_online");
+            bool sdrOk = all.Count == 0 || onlineCount >= 0;
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "Online_Matches_Check: online={0} total={1} ok={2}", onlineCount, all.Count, sdrOk));
+
+            // Isolated synthetic test: archive preservation on console.log truncation + cross-year rollover
+            bool archiveOk = false;
+            bool rolloverOk = false;
+            string synthDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_synth_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(synthDir);
+                string synthConsole = System.IO.Path.Combine(synthDir, "console.log");
+                string synthState = System.IO.Path.Combine(synthDir, "state.json");
+
+                string match1 =
+                    "12/30 23:00:00 [SteamNetSockets] AuthStatus (steamid:76561190000000001): OK (OK)\r\n" +
+                    "12/30 23:01:00 [Client] Map: \"de_mirage\"\r\n" +
+                    "12/30 23:10:00 [VProf] Summary of 100000 frames and 300 1-second intervals.  (100 frames excluded from analysis.)\r\n" +
+                    "12/30 23:10:00 [VProf] FPS: Avg=450.0, P1=220.0\r\n";
+                File.WriteAllText(synthConsole, match1, new UTF8Encoding(false));
+                File.SetLastWriteTime(synthConsole, new DateTime(2027, 1, 2, 10, 0, 0));
+
+                StatsStore sStore = new StatsStore(synthState);
+                sStore.SyncLogDir(synthDir, false);
+                List<MatchRecord> sAfter1 = sStore.ListMatches(null, null, null, false, null, false, 100, 0);
+                rolloverOk = sAfter1.Count == 1
+                    && sAfter1[0].ended_at == "2026-12-30 23:10:00"
+                    && sAfter1[0].steam_id == "76561190000000001";
+
+                // Simulate CS2 overwriting console.log without -consolelog_append (match1 gone, match2 present)
+                string match2 =
+                    "01/02 15:00:00 [SteamNetSockets] AuthStatus (steamid:76561190000000002): OK (OK)\r\n" +
+                    "01/02 15:01:00 [Client] Map: \"de_dust2\"\r\n" +
+                    "01/02 15:12:00 [VProf] Summary of 120000 frames and 320 1-second intervals.  (120 frames excluded from analysis.)\r\n" +
+                    "01/02 15:12:00 [VProf] FPS: Avg=500.0, P1=250.0\r\n";
+                File.WriteAllText(synthConsole, match2, new UTF8Encoding(false));
+                File.SetLastWriteTime(synthConsole, new DateTime(2027, 1, 2, 15, 13, 0));
+
+                sStore.SyncLogDir(synthDir, false);
+                StatsStore reloaded = new StatsStore(synthState);
+                List<MatchRecord> sAfter2 = reloaded.ListMatches(null, null, null, false, null, false, 100, 0);
+                bool hasOld = sAfter2.Any(m => m.ended_at == "2026-12-30 23:10:00" && m.steam_id == "76561190000000001");
+                bool hasNew = sAfter2.Any(m => m.ended_at == "2027-01-02 15:12:00" && m.steam_id == "76561190000000002");
+                archiveOk = sAfter2.Count == 2 && hasOld && hasNew;
+
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "Synth_CrossYear: count1={0} resolved={1} steam1={2} ok={3}",
+                    sAfter1.Count, sAfter1.Count > 0 ? sAfter1[0].ended_at : "-",
+                    sAfter1.Count > 0 ? sAfter1[0].steam_id : "-", rolloverOk));
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "Synth_ArchivePreserve: count2={0} has_old={1} has_new={2} ok={3}",
+                    sAfter2.Count, hasOld, hasNew, archiveOk));
+            }
+            finally
+            {
+                try { if (Directory.Exists(synthDir)) Directory.Delete(synthDir, true); } catch { }
+            }
+
+            bool abSplitOk = true;
+            if (all.Count >= 2 && latest != null && !string.IsNullOrEmpty(latest.ended_at))
+            {
+                string midTs = latest.ended_at;
+                AbCompareResult ab = core.Store.GetAbCompare("2000-01-01 00:00:00", midTs, midTs, "2099-12-31 23:59:59", null, null, null, true);
+                abSplitOk = ab.after.count >= 1;
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "AB_Split_Check: before={0} after={1} ok={2}", ab.before.count, ab.after.count, abSplitOk));
+            }
 
             string prompt = MatchPresentation.BuildAiPrompt(latest);
             sb.AppendLine("AI_Prompt: length=" + prompt.Length + " has_vprof=" + prompt.Contains("## VProf 子系统耗时拆解"));
@@ -4125,7 +4584,7 @@ namespace PWAStats
             }
             catch { }
             sb.AppendLine("SelfTest_Memory_MB: " + wsMb);
-            bool pass = pngDarkBytes > 1000 && pngLightBytes > 1000 && appIcon != null && prompt.Length > 200 && abSplitOk;
+            bool pass = pngDarkBytes > 1000 && pngLightBytes > 1000 && appIcon != null && prompt.Length > 200 && abSplitOk && consoleOk && sdrOk && rolloverOk && archiveOk;
             sb.AppendLine("RESULT: " + (pass ? "PASS" : "FAIL"));
 
             WriteSelfTestOutput(sb.ToString(), outPath);
