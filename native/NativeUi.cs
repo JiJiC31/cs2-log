@@ -63,8 +63,16 @@ namespace PWAStats
         public static readonly SolidColorBrush LogoBlue = FreezeBrush("#58A6FF");
         public static readonly SolidColorBrush LogoAmber = FreezeBrush("#E5A93C");
 
-        public static readonly FontFamily UiFont = new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI");
-        public static readonly FontFamily MonoFont = new FontFamily("Consolas, Cascadia Mono, Microsoft YaHei UI");
+        public static readonly FontFamily UiFont = new FontFamily("Segoe UI, PingFang SC, HarmonyOS Sans SC, MiSans, Noto Sans SC, Source Han Sans SC, Microsoft YaHei");
+        public static readonly FontFamily MonoFont = new FontFamily("Cascadia Mono, Consolas, Noto Sans SC, Microsoft YaHei");
+
+        public static void ConfigureWindowText(Window win)
+        {
+            if (win == null) return;
+            win.FontFamily = UiFont;
+            TextOptions.SetTextFormattingMode(win, TextFormattingMode.Ideal);
+            TextOptions.SetTextRenderingMode(win, TextRenderingMode.Grayscale);
+        }
 
         public const string LowFpsToolTip = "按每秒最慢 1 帧取中位数 (1s max P50)，专门反映持续/周期性卡顿；CS2 日志不含全局 0.1% Low，遇到扎堆掉帧或 200 帧 UI 限帧时可能高于 1% Low";
 
@@ -94,7 +102,7 @@ namespace PWAStats
                 BorderStrong = FreezeBrush("#2E3748");
                 Text = FreezeBrush("#ECEFF4");
                 TextSec = FreezeBrush("#9AA5B8");
-                TextMuted = FreezeBrush("#687488");
+                TextMuted = FreezeBrush("#7C889C");
                 Accent = FreezeBrush("#E5A93C");
                 AccentHover = FreezeBrush("#EFB851");
                 PrimaryBtnText = FreezeBrush("#111317");
@@ -1489,11 +1497,10 @@ namespace PWAStats
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Theme.Bind(this, Control.BackgroundProperty, "BgBrush");
             Theme.Bind(this, Control.ForegroundProperty, "TextBrush");
-            FontFamily = Theme.UiFont;
+            Theme.ConfigureWindowText(this);
             FontSize = 15;
             UseLayoutRounding = true;
             SnapsToDevicePixels = true;
-            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
 
             ImageSource appIcon = Theme.LoadAppIcon();
             if (appIcon != null) Icon = appIcon;
@@ -3888,7 +3895,7 @@ namespace PWAStats
             dlg.Width = 620;
             dlg.SizeToContent = SizeToContent.Height;
             dlg.ResizeMode = ResizeMode.NoResize;
-            dlg.FontFamily = Theme.UiFont;
+            Theme.ConfigureWindowText(dlg);
             if (Icon != null) dlg.Icon = Icon;
             Theme.Bind(dlg, Control.BackgroundProperty, "SurfaceBrush");
             Theme.Bind(dlg, Control.ForegroundProperty, "TextBrush");
@@ -3950,7 +3957,7 @@ namespace PWAStats
             dlg.Width = 640;
             dlg.SizeToContent = SizeToContent.Height;
             dlg.ResizeMode = ResizeMode.NoResize;
-            dlg.FontFamily = Theme.UiFont;
+            Theme.ConfigureWindowText(dlg);
             if (Icon != null) dlg.Icon = Icon;
             Theme.Bind(dlg, Control.BackgroundProperty, "SurfaceBrush");
             Theme.Bind(dlg, Control.ForegroundProperty, "TextBrush");
@@ -4174,7 +4181,7 @@ namespace PWAStats
             dlg.ResizeMode = ResizeMode.NoResize;
             dlg.Background = Theme.Surface;
             dlg.Foreground = Theme.Text;
-            dlg.FontFamily = Theme.UiFont;
+            Theme.ConfigureWindowText(dlg);
             if (Icon != null) dlg.Icon = Icon;
             Theme.Bind(dlg, Control.BackgroundProperty, "SurfaceBrush");
             Theme.Bind(dlg, Control.ForegroundProperty, "TextBrush");
