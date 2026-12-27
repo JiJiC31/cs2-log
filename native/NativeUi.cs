@@ -75,7 +75,7 @@ namespace CS2Log
             TextOptions.SetTextRenderingMode(win, TextRenderingMode.Grayscale);
         }
 
-        public const string LowFpsToolTip = "按每秒最慢 1 帧取中位数 (1s max P50)，专门反映持续/周期性卡顿；CS2 日志不含全局 0.1% Low，遇到扎堆掉帧或 200 帧 UI 限帧时可能高于 1% Low";
+        public const string LowFpsToolTip = "按 CS2 日志每秒最慢帧中位数 (1s max P50) 换算，专门反映持续或周期性掉帧；如遇扎堆掉帧或菜单 200 帧限帧，数值可能略高于 1% Low";
 
         static Theme()
         {
@@ -2290,7 +2290,7 @@ namespace CS2Log
 
             kpiGrid.Children.Add(MakeKpiCell(0, "平均帧", null, out _kpiAvg, out _kpiAvgSub, true));
             kpiGrid.Children.Add(MakeKpiCell(1, "1% Low", null, out _kpiP1, out _kpiP1Sub, true));
-            kpiGrid.Children.Add(MakeKpiCell(2, "每秒低帧", Theme.LowFpsToolTip, out _kpiP01, out _kpiP01Sub, true));
+            kpiGrid.Children.Add(MakeKpiCell(2, "0.1% Low", Theme.LowFpsToolTip, out _kpiP01, out _kpiP01Sub, true));
             kpiGrid.Children.Add(MakeKpiCell(3, "延迟 / 丢包", null, out _kpiNet, out _kpiNetSub, false));
 
             kpiStrip.Child = kpiGrid;
@@ -2433,8 +2433,11 @@ namespace CS2Log
             Theme.Bind(segWrap, Border.BorderBrushProperty, "BorderBrush");
             StackPanel segRow = new StackPanel { Orientation = Orientation.Horizontal };
             _segMax1s50 = MakeSegBtn("每秒最慢帧", "max1s_p50_ms");
-            _segMax1s95 = MakeSegBtn("最差 5% 秒", "max1s_p95_ms");
+            _segMax1s50.ToolTip = "每 1 秒最慢帧的常规耗时（日志 1s max P50，对应 0.1% Low）";
+            _segMax1s95 = MakeSegBtn("偶发卡顿峰值", "max1s_p95_ms");
+            _segMax1s95.ToolTip = "对局中偶发剧烈卡顿时的峰值耗时（日志 1s max P95，约每 20 秒最卡的那一瞬间）";
             _segAvg = MakeSegBtn("平均耗时", "avg_ms");
+            _segAvg.ToolTip = "整局单帧平均耗时（日志 Avg）";
             _segMax1s50.Tag = "Active";
             segRow.Children.Add(_segMax1s50);
             segRow.Children.Add(_segMax1s95);
@@ -2642,7 +2645,7 @@ namespace CS2Log
             StackPanel legend = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             legend.Children.Add(MakeLegendCheck("平均帧", "AccentBrush", null, delegate(bool on) { _trendChart.ShowAvg = on; _trendChart.InvalidateVisual(); }));
             legend.Children.Add(MakeLegendCheck("1% Low", "BlueBrush", null, delegate(bool on) { _trendChart.ShowP1 = on; _trendChart.InvalidateVisual(); }));
-            legend.Children.Add(MakeLegendCheck("每秒低帧", "OkBrush", Theme.LowFpsToolTip, delegate(bool on) { _trendChart.ShowP01 = on; _trendChart.InvalidateVisual(); }));
+            legend.Children.Add(MakeLegendCheck("0.1% Low", "OkBrush", Theme.LowFpsToolTip, delegate(bool on) { _trendChart.ShowP01 = on; _trendChart.InvalidateVisual(); }));
             Grid.SetColumn(legend, 1);
             chartHead.Children.Add(legend);
             chartSp.Children.Add(chartHead);
@@ -2781,7 +2784,7 @@ namespace CS2Log
             _chartTooltipContent.Children.Add(head);
             _chartTooltipContent.Children.Add(MakeTooltipRow("平均帧", MatchPresentation.FmtNum(d.avg_fps, 0), Theme.Accent));
             _chartTooltipContent.Children.Add(MakeTooltipRow("1% Low", MatchPresentation.FmtNum(d.p1_fps, 0), Theme.Blue));
-            _chartTooltipContent.Children.Add(MakeTooltipRow("每秒低帧", MatchPresentation.FmtNum(d.p01_fps_est, 0), Theme.Ok));
+            _chartTooltipContent.Children.Add(MakeTooltipRow("0.1% Low", MatchPresentation.FmtNum(d.p01_fps_est, 0), Theme.Ok));
             TextBlock hint = Theme.MakeText("点击查看该局战报", 12, Theme.TextMuted, FontWeights.Normal);
             hint.Margin = new Thickness(0, 4, 0, 0);
             _chartTooltipContent.Children.Add(hint);
@@ -3366,7 +3369,7 @@ namespace CS2Log
                 { "延迟分布", pingDist },
                 { "对局服务器 IP", string.IsNullOrEmpty(m.server_ip) ? "-" : m.server_ip },
                 { "有效 / 排除帧数", m.total_frames.ToString("N0", CultureInfo.InvariantCulture) + " / " + m.excluded_frames.ToString("N0", CultureInfo.InvariantCulture) },
-                { "最差 5% 秒尖峰", spikeStr },
+                { "偶发卡顿低帧", spikeStr },
                 { "显卡提交 (每秒最慢)", m.present_1s50_ms.HasValue ? (MatchPresentation.FmtNum(m.present_1s50_ms, 2) + " ms") : "-" }
             };
             for (int r = 0; r < 4; r++) _envKvGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -3412,7 +3415,7 @@ namespace CS2Log
             Theme.Bind(b, Border.BorderBrushProperty, "BorderBrush");
             Grid g = new Grid();
             AddRecentColumns(g);
-            string[] hdrs = new string[] { "时间", "地图", "时长", "平均帧", "1% Low", "每秒低帧", "延迟 / 丢包", "状态" };
+            string[] hdrs = new string[] { "时间", "地图", "时长", "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包", "状态" };
             bool[] right = new bool[] { false, false, true, true, true, true, true, false };
             for (int i = 0; i < hdrs.Length; i++)
             {
@@ -3735,7 +3738,7 @@ namespace CS2Log
             _abContent.Children.Add(MakeAbMetricRow("对局数", res.before.count, res.after.count, 0, false, true));
             _abContent.Children.Add(MakeAbMetricRow("平均帧", res.before.avg_fps.avg, res.after.avg_fps.avg, 0, false, false));
             _abContent.Children.Add(MakeAbMetricRow("1% Low", res.before.p1_fps.avg, res.after.p1_fps.avg, 0, false, false));
-            _abContent.Children.Add(MakeAbMetricRow("每秒低帧", res.before.p01_fps_est.avg, res.after.p01_fps_est.avg, 0, false, false));
+            _abContent.Children.Add(MakeAbMetricRow("0.1% Low", res.before.p01_fps_est.avg, res.after.p01_fps_est.avg, 0, false, false));
             _abContent.Children.Add(MakeAbMetricRow("显卡提交 (ms)", res.before.present_1s50_ms.avg, res.after.present_1s50_ms.avg, 2, true, false));
         }
 
@@ -3871,7 +3874,7 @@ namespace CS2Log
             Theme.Bind(b, Border.BorderBrushProperty, "BorderBrush");
             Grid g = new Grid();
             AddAllMatchesColumns(g);
-            string[] hdrs = new string[] { "时间", "地图", "类型", "时长", "平均帧", "1% Low", "每秒低帧", "落差", "延迟 / 丢包", "状态" };
+            string[] hdrs = new string[] { "时间", "地图", "类型", "时长", "平均帧", "1% Low", "0.1% Low", "落差", "延迟 / 丢包", "状态" };
             string[] sortFields = new string[] { "ended_at", null, null, "valid_sec", "avg_fps", "p1_fps", "p01_fps_est", "gap", "ping_p50", null };
             bool[] right = new bool[] { false, false, false, true, true, true, true, true, true, false };
             for (int i = 0; i < hdrs.Length; i++)
@@ -5541,10 +5544,10 @@ namespace CS2Log
             }
 
             string prompt = MatchPresentation.BuildAiPrompt(latest, core.Hardware);
-            bool promptOk = prompt.Length > 200 && prompt.Contains("## VProf 子系统耗时拆解") && prompt.Contains("## 当前主机配置") && prompt.Contains("最差 5% 秒尖峰");
+            bool promptOk = prompt.Length > 200 && prompt.Contains("## VProf 子系统耗时拆解") && prompt.Contains("## 当前主机配置") && prompt.Contains("偶发卡顿低帧");
             string shortSum = MatchPresentation.BuildShortTextSummary(latest, core.Hardware);
             bool summaryOk = !string.IsNullOrEmpty(shortSum) && shortSum.Contains("帧数：") && shortSum.Contains("网络：");
-            sb.AppendLine("AI_Prompt: length=" + prompt.Length + " has_vprof=" + prompt.Contains("## VProf 子系统耗时拆解") + " has_hw=" + prompt.Contains("## 当前主机配置") + " spike_renamed=" + prompt.Contains("最差 5% 秒尖峰"));
+            sb.AppendLine("AI_Prompt: length=" + prompt.Length + " has_vprof=" + prompt.Contains("## VProf 子系统耗时拆解") + " has_hw=" + prompt.Contains("## 当前主机配置") + " spike_renamed=" + prompt.Contains("偶发卡顿低帧"));
             sb.AppendLine("Short_Summary: length=" + shortSum.Length + " ok=" + summaryOk);
 
             string tmpPngDark = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cs2log_selftest_dark_" + Guid.NewGuid().ToString("N") + ".png");

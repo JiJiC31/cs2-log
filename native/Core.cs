@@ -1752,7 +1752,7 @@ namespace CS2Log
             if (p01FpsEst.HasValue && (p1Fps - p01FpsEst.Value) >= 80.0)
             {
                 int roundedGap = (int)Math.Round(p1Fps - p01FpsEst.Value, 0, MidpointRounding.ToEven);
-                anomalies.Add(string.Format(Inv, "每秒低帧落差大 (-{0})", roundedGap));
+                anomalies.Add(string.Format(Inv, "0.1% Low 落差大 (-{0})", roundedGap));
             }
             if (dlDrop.HasValue && dlDrop.Value >= 0.5)
             {
@@ -4606,7 +4606,7 @@ namespace CS2Log
             string modeTxt = FormatModeWithSource(m);
             if (!string.IsNullOrEmpty(modeTxt)) headParts.Add(modeTxt);
 
-            string fpsLine = string.Format(Inv, "帧数：平均 {0} / 1% Low {1} / 每秒低帧 {2}",
+            string fpsLine = string.Format(Inv, "帧数：平均 {0} / 1% Low {1} / 0.1% Low {2}",
                 FmtNum(m.avg_fps, 0), FmtNum(m.p1_fps, 0), FmtNum(m.p01_fps_est, 0));
             if (m.p1_fps > 0 && m.p01_fps_est.HasValue)
             {
@@ -4779,7 +4779,7 @@ namespace CS2Log
             }
             else if (gap >= 80)
             {
-                parts.Add(string.Format(Inv, "每秒低帧明显偏低（较 1% Low 落差 {0} 帧）", gap));
+                parts.Add(string.Format(Inv, "0.1% Low 明显偏低（较 1% Low 落差 {0} 帧）", gap));
             }
             if (ulDrop >= 0.5) parts.Add(string.Format(Inv, "上传丢包 {0:F2}%", ulDrop));
             if (dlDrop >= 0.5) parts.Add(string.Format(Inv, "下载丢包 {0:F2}%", dlDrop));
@@ -4819,7 +4819,7 @@ namespace CS2Log
 
             if (gap.HasValue && gap.Value >= 80 && !(pres.HasValue && pres.Value >= 1.2))
             {
-                issues.Add(string.Format(Inv, "每秒低帧明显低于 1% Low（1% Low {0} vs 每秒低帧 {1}，落差 {2} 帧）",
+                issues.Add(string.Format(Inv, "0.1% Low 明显低于 1% Low（1% Low {0} vs 0.1% Low {1}，落差 {2} 帧）",
                     FmtNum(m.p1_fps, 0), FmtNum(m.p01_fps_est, 0), gap.Value));
                 checks.Add("1. 对照下方 VProf 子系统拆解表，定位哪一项的 1s max P50 / P95 异常抬高（渲染、游戏逻辑、UI 还是磁盘读取）。");
                 checks.Add("2. 检查后台周期性进程抢占、CPU 电源计划/核心调度、显卡着色器缓存、虚拟内存或磁盘占用尖峰。");
@@ -4929,9 +4929,9 @@ namespace CS2Log
             lines.Add("## 核心帧数指标");
             lines.Add(string.Format(Inv, "- 平均帧 (Avg FPS)：{0}（平均帧时间 {1} ms）", FmtNum(m.avg_fps, 1), FmtNum(m.frame_avg_ms, 2)));
             lines.Add(string.Format(Inv, "- 1% Low (P1 FPS)：{0}（P99 帧时间 {1} ms）", FmtNum(m.p1_fps, 1), FmtNum(m.frame_p99_ms, 2)));
-            lines.Add(string.Format(Inv, "- 每秒低帧（1000 / FrameTotal 1s max P50，非全局 0.1% Low）：{0}（{1} ms{2}）",
+            lines.Add(string.Format(Inv, "- 0.1% Low（按日志 1s max P50 换算）：{0}（{1} ms{2}）",
                 FmtNum(m.p01_fps_est, 1), FmtNum(m.frame_1s50_ms, 2), gapDesc));
-            lines.Add(string.Format(Inv, "- 最差 5% 秒尖峰（1000 / FrameTotal 1s max P95）：{0}（{1} ms）",
+            lines.Add(string.Format(Inv, "- 偶发卡顿低帧（按日志 1s max P95 换算）：{0}（{1} ms）",
                 FmtNum(m.spike_p95_fps, 1), FmtNum(m.frame_1s95_ms, 2)));
             lines.Add("");
             lines.Add("## VProf 子系统耗时拆解 (ms)");
@@ -5178,7 +5178,7 @@ namespace CS2Log
                             : null;
                         double maxDrop = Math.Max(m.dl_drop_pct ?? 0.0, m.ul_drop_pct ?? 0.0);
 
-                        string[] kLabels = new string[] { "平均帧", "1% Low", "每秒低帧", "延迟 / 丢包" };
+                        string[] kLabels = new string[] { "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包" };
                         string[] kVals = new string[]
                         {
                             FmtNum(m.avg_fps, 0),
@@ -5302,7 +5302,7 @@ namespace CS2Log
                         float footLineY = h - 72f;
                         g.DrawLine(pDivider, margin, footLineY, w - margin, footLineY);
 
-                        string leftFoot = string.Format(Inv, "最差 5% 秒尖峰 {0} FPS ({1} ms)  ·  有效帧 {2:N0}",
+                        string leftFoot = string.Format(Inv, "偶发卡顿低帧 {0} FPS ({1} ms)  ·  有效帧 {2:N0}",
                             FmtNum(m.spike_p95_fps, 0),
                             FmtNum(m.frame_1s95_ms, 2),
                             m.total_frames);
