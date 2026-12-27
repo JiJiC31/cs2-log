@@ -127,8 +127,8 @@ namespace PWAStats
                 Text = FreezeBrush("#111827");
                 TextSec = FreezeBrush("#4B5563");
                 TextMuted = FreezeBrush("#6B7280");
-                Accent = FreezeBrush("#C67D0E");
-                AccentHover = FreezeBrush("#AE6C08");
+                Accent = FreezeBrush("#B36B00");
+                AccentHover = FreezeBrush("#985A00");
                 PrimaryBtnText = FreezeBrush("#FFFFFF");
                 SelectedRow = FreezeBrush("#FDF6E7");
                 Blue = FreezeBrush("#1D6FE2");
@@ -1444,7 +1444,9 @@ namespace PWAStats
         private StackPanel _netDirRows;
         private Grid _envKvGrid;
         private StackPanel _recentRows;
+        private Border _hostSection;
         private TextBlock _hwCpuVal;
+        private TextBlock _hwGpuVal;
         private TextBlock _hwRamVal;
         private TextBlock _hwMonitorVal;
         private TextBlock _hwOsVal;
@@ -1529,7 +1531,7 @@ namespace PWAStats
 
             Grid pageOuter = new Grid();
             pageOuter.MaxWidth = 1180;
-            pageOuter.Margin = new Thickness(24, 28, 24, 56);
+            pageOuter.Margin = new Thickness(24, 18, 24, 40);
             pageOuter.HorizontalAlignment = HorizontalAlignment.Stretch;
 
             _emptyPanel = BuildEmptyPanel();
@@ -2103,6 +2105,57 @@ namespace PWAStats
         {
             StackPanel panel = new StackPanel();
 
+            // Match header
+            Grid head = new Grid();
+            head.Margin = new Thickness(0, 0, 0, 12);
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel headLeft = new StackPanel();
+            _btnBackLatest = new Button();
+            _btnBackLatest.Content = "← 返回最新一局";
+            _btnBackLatest.Style = Theme.GetStyle("LinkBtn");
+            Theme.Bind(_btnBackLatest, Control.ForegroundProperty, "AccentBrush");
+            _btnBackLatest.HorizontalAlignment = HorizontalAlignment.Left;
+            _btnBackLatest.Margin = new Thickness(0, 0, 0, 6);
+            _btnBackLatest.Visibility = Visibility.Collapsed;
+            _btnBackLatest.Click += delegate(object s, RoutedEventArgs e)
+            {
+                LoadReportTab(_latestMatchId);
+            };
+            headLeft.Children.Add(_btnBackLatest);
+
+            StackPanel titleRow = new StackPanel();
+            titleRow.Orientation = Orientation.Horizontal;
+            titleRow.VerticalAlignment = VerticalAlignment.Bottom;
+            _repMap = Theme.MakeBoundText("-", 26, "TextBrush", FontWeights.Bold);
+            _repMap.VerticalAlignment = VerticalAlignment.Bottom;
+            _repMapCode = Theme.MakeBoundText("", 13, "TextMutedBrush", FontWeights.Normal);
+            _repMapCode.Margin = new Thickness(10, 0, 0, 4);
+            _repMapCode.VerticalAlignment = VerticalAlignment.Bottom;
+            titleRow.Children.Add(_repMap);
+            titleRow.Children.Add(_repMapCode);
+            headLeft.Children.Add(titleRow);
+
+            _repMeta = Theme.MakeBoundText("", 13, "TextSecBrush", FontWeights.Normal);
+            _repMeta.Margin = new Thickness(0, 4, 0, 0);
+            headLeft.Children.Add(_repMeta);
+            Grid.SetColumn(headLeft, 0);
+            head.Children.Add(headLeft);
+
+            Button btnExport = new Button();
+            btnExport.Content = "保存战报图";
+            btnExport.Style = Theme.GetStyle("PrimaryBtn");
+            btnExport.VerticalAlignment = VerticalAlignment.Bottom;
+            btnExport.Click += delegate(object s, RoutedEventArgs e)
+            {
+                SaveCurrentMatchPng();
+            };
+            Grid.SetColumn(btnExport, 1);
+            head.Children.Add(btnExport);
+
+            panel.Children.Add(head);
+
             // Hardware change notice bar (visible only when config changed since last run)
             _hwChangeBar = new Border();
             Theme.Bind(_hwChangeBar, Border.BackgroundProperty, "AlertWarnBgBrush");
@@ -2110,7 +2163,7 @@ namespace PWAStats
             _hwChangeBar.BorderThickness = new Thickness(1);
             _hwChangeBar.CornerRadius = new CornerRadius(6);
             _hwChangeBar.Padding = new Thickness(14, 10, 14, 10);
-            _hwChangeBar.Margin = new Thickness(0, 0, 0, 18);
+            _hwChangeBar.Margin = new Thickness(0, 0, 0, 14);
             _hwChangeBar.Visibility = Visibility.Collapsed;
 
             Grid hwNoticeGrid = new Grid();
@@ -2156,57 +2209,6 @@ namespace PWAStats
             _hwChangeBar.Child = hwNoticeGrid;
             panel.Children.Add(_hwChangeBar);
 
-            // Match header
-            Grid head = new Grid();
-            head.Margin = new Thickness(0, 0, 0, 20);
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            StackPanel headLeft = new StackPanel();
-            _btnBackLatest = new Button();
-            _btnBackLatest.Content = "← 返回最新一局";
-            _btnBackLatest.Style = Theme.GetStyle("LinkBtn");
-            Theme.Bind(_btnBackLatest, Control.ForegroundProperty, "AccentBrush");
-            _btnBackLatest.HorizontalAlignment = HorizontalAlignment.Left;
-            _btnBackLatest.Margin = new Thickness(0, 0, 0, 8);
-            _btnBackLatest.Visibility = Visibility.Collapsed;
-            _btnBackLatest.Click += delegate(object s, RoutedEventArgs e)
-            {
-                LoadReportTab(_latestMatchId);
-            };
-            headLeft.Children.Add(_btnBackLatest);
-
-            StackPanel titleRow = new StackPanel();
-            titleRow.Orientation = Orientation.Horizontal;
-            titleRow.VerticalAlignment = VerticalAlignment.Bottom;
-            _repMap = Theme.MakeBoundText("-", 26, "TextBrush", FontWeights.Bold);
-            _repMap.VerticalAlignment = VerticalAlignment.Bottom;
-            _repMapCode = Theme.MakeBoundText("", 13, "TextMutedBrush", FontWeights.Normal);
-            _repMapCode.Margin = new Thickness(10, 0, 0, 4);
-            _repMapCode.VerticalAlignment = VerticalAlignment.Bottom;
-            titleRow.Children.Add(_repMap);
-            titleRow.Children.Add(_repMapCode);
-            headLeft.Children.Add(titleRow);
-
-            _repMeta = Theme.MakeBoundText("", 13, "TextSecBrush", FontWeights.Normal);
-            _repMeta.Margin = new Thickness(0, 6, 0, 0);
-            headLeft.Children.Add(_repMeta);
-            Grid.SetColumn(headLeft, 0);
-            head.Children.Add(headLeft);
-
-            Button btnExport = new Button();
-            btnExport.Content = "保存战报图";
-            btnExport.Style = Theme.GetStyle("PrimaryBtn");
-            btnExport.VerticalAlignment = VerticalAlignment.Bottom;
-            btnExport.Click += delegate(object s, RoutedEventArgs e)
-            {
-                SaveCurrentMatchPng();
-            };
-            Grid.SetColumn(btnExport, 1);
-            head.Children.Add(btnExport);
-
-            panel.Children.Add(head);
-
             // Plain Alert Bar
             _repAlert = new Border();
             _repAlert.Background = Theme.AlertBadBg;
@@ -2214,7 +2216,7 @@ namespace PWAStats
             _repAlert.BorderThickness = new Thickness(1);
             _repAlert.CornerRadius = new CornerRadius(6);
             _repAlert.Padding = new Thickness(14, 10, 14, 10);
-            _repAlert.Margin = new Thickness(0, 0, 0, 18);
+            _repAlert.Margin = new Thickness(0, 0, 0, 14);
             _repAlert.Visibility = Visibility.Collapsed;
 
             Grid alertGrid = new Grid();
@@ -2258,24 +2260,63 @@ namespace PWAStats
             kpiStrip.Child = kpiGrid;
             panel.Children.Add(kpiStrip);
 
-            // Quick Summary Strip
+            // 3-Column Match Quick Summary (aligned to the 3x2 Current Host grid below)
             Border qsBorder = new Border();
-            Theme.Bind(qsBorder, Border.BorderBrushProperty, "BorderBrush");
-            qsBorder.BorderThickness = new Thickness(0, 0, 0, 1);
-            qsBorder.Padding = new Thickness(4, 14, 4, 14);
-            qsBorder.Margin = new Thickness(0, 14, 0, 0);
+            qsBorder.Padding = new Thickness(2, 9, 2, 9);
+            qsBorder.Margin = new Thickness(0, 4, 0, 0);
             _quickSummaryGrid = new Grid();
-            for (int i = 0; i < 4; i++)
-            {
-                _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            }
+            _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             qsBorder.Child = _quickSummaryGrid;
             panel.Children.Add(qsBorder);
+
+            // 3x2 Current Host section (shown only for recent/latest matches)
+            _hostSection = new Border();
+            Theme.Bind(_hostSection, Border.BorderBrushProperty, "BorderBrush");
+            _hostSection.BorderThickness = new Thickness(0, 1, 0, 1);
+            _hostSection.Padding = new Thickness(2, 10, 2, 10);
+
+            StackPanel hostSp = new StackPanel();
+            Grid hostHead = new Grid { Margin = new Thickness(0, 0, 0, 7) };
+            hostHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hostHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            TextBlock hostTitle = Theme.MakeBoundText("当前主机", 13, "TextSecBrush", FontWeights.SemiBold);
+            Grid.SetColumn(hostTitle, 0);
+            hostHead.Children.Add(hostTitle);
+            TextBlock hostNote = Theme.MakeBoundText("当前机器配置（非历史局快照）", 12, "TextMutedBrush", FontWeights.Normal);
+            hostNote.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(hostNote, 1);
+            hostHead.Children.Add(hostNote);
+            hostSp.Children.Add(hostHead);
+
+            Grid hostGrid = new Grid();
+            hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hostGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            hostGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(9) });
+            hostGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            hostGrid.Children.Add(MakeHostCell(0, 0, "处理器", out _hwCpuVal, false));
+            hostGrid.Children.Add(MakeHostCell(0, 2, "显卡", out _hwGpuVal, false));
+            hostGrid.Children.Add(MakeHostCell(0, 4, "内存", out _hwRamVal, true));
+            hostGrid.Children.Add(MakeHostCell(2, 0, "主板", out _hwBoardVal, false));
+            hostGrid.Children.Add(MakeHostCell(2, 2, "系统", out _hwOsVal, true));
+            hostGrid.Children.Add(MakeHostCell(2, 4, "显示器", out _hwMonitorVal, true));
+
+            hostSp.Children.Add(hostGrid);
+            _hostSection.Child = hostSp;
+            panel.Children.Add(_hostSection);
 
             // Pro Bar
             StackPanel proBar = new StackPanel();
             proBar.Orientation = Orientation.Horizontal;
-            proBar.Margin = new Thickness(0, 16, 0, 0);
+            proBar.Margin = new Thickness(0, 10, 0, 0);
 
             Button btnTogglePro = new Button();
             btnTogglePro.Style = Theme.GetStyle("GhostBtn");
@@ -2366,9 +2407,13 @@ namespace PWAStats
 
             // Right column: net dir + env kv
             StackPanel rightCol = new StackPanel();
+            Grid netHeadRow = new Grid();
+            netHeadRow.MinHeight = 30;
+            netHeadRow.Margin = new Thickness(0, 0, 0, 14);
             TextBlock netTitle = Theme.MakeBoundText("网络与系统参数", 18, "TextBrush", FontWeights.SemiBold);
-            netTitle.Margin = new Thickness(0, 0, 0, 14);
-            rightCol.Children.Add(netTitle);
+            netTitle.VerticalAlignment = VerticalAlignment.Center;
+            netHeadRow.Children.Add(netTitle);
+            rightCol.Children.Add(netHeadRow);
 
             Grid netHead = MakeNetDirRow("方向", "丢包", "乱序", "抖动 <1ms", "TextMutedBrush", true);
             rightCol.Children.Add(netHead);
@@ -2396,14 +2441,14 @@ namespace PWAStats
             Border recentSection = new Border();
             Theme.Bind(recentSection, Border.BorderBrushProperty, "BorderBrush");
             recentSection.BorderThickness = new Thickness(0, 1, 0, 0);
-            recentSection.Margin = new Thickness(0, 32, 0, 0);
-            recentSection.Padding = new Thickness(0, 24, 0, 0);
+            recentSection.Margin = new Thickness(0, 14, 0, 0);
+            recentSection.Padding = new Thickness(0, 12, 0, 0);
 
             StackPanel recentSp = new StackPanel();
-            Grid recHead = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+            Grid recHead = new Grid { Margin = new Thickness(0, 0, 0, 7) };
             recHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             recHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            recHead.Children.Add(Theme.MakeBoundText("最近对局", 18, "TextBrush", FontWeights.SemiBold));
+            recHead.Children.Add(Theme.MakeBoundText("最近对局", 16, "TextBrush", FontWeights.SemiBold));
 
             Button btnViewAll = new Button();
             btnViewAll.Content = "查看全部";
@@ -2420,76 +2465,25 @@ namespace PWAStats
             recentSection.Child = recentSp;
             panel.Children.Add(recentSection);
 
-            // Current host hardware strip
-            Border hostSection = new Border();
-            Theme.Bind(hostSection, Border.BorderBrushProperty, "BorderBrush");
-            hostSection.BorderThickness = new Thickness(0, 1, 0, 0);
-            hostSection.Margin = new Thickness(0, 32, 0, 0);
-            hostSection.Padding = new Thickness(0, 22, 0, 0);
-
-            StackPanel hostSp = new StackPanel();
-            StackPanel hostHead = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 14) };
-            hostHead.Children.Add(Theme.MakeBoundText("当前主机", 16, "TextBrush", FontWeights.SemiBold));
-            TextBlock hostNote = Theme.MakeBoundText("仅表示当前机器配置（非历史局快照）", 12, "TextMutedBrush", FontWeights.Normal);
-            hostNote.Margin = new Thickness(10, 0, 0, 1);
-            hostNote.VerticalAlignment = VerticalAlignment.Bottom;
-            hostHead.Children.Add(hostNote);
-            hostSp.Children.Add(hostHead);
-
-            Grid hostGrid = new Grid();
-            for (int i = 0; i < 4; i++)
-            {
-                hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            }
-
-            StackPanel c0 = new StackPanel { Margin = new Thickness(0, 0, 20, 0) };
-            c0.Children.Add(Theme.MakeBoundText("处理器", 12, "TextMutedBrush", FontWeights.Normal));
-            _hwCpuVal = Theme.MakeBoundText("-", 13, "TextBrush", FontWeights.Medium);
-            _hwCpuVal.Margin = new Thickness(0, 4, 0, 0);
-            _hwCpuVal.TextTrimming = TextTrimming.CharacterEllipsis;
-            c0.Children.Add(_hwCpuVal);
-            Grid.SetColumn(c0, 0);
-            hostGrid.Children.Add(c0);
-
-            StackPanel c1 = new StackPanel { Margin = new Thickness(0, 0, 20, 0) };
-            c1.Children.Add(Theme.MakeBoundText("内存", 12, "TextMutedBrush", FontWeights.Normal));
-            _hwRamVal = Theme.MakeBoundNumText("-", 13, "TextBrush", FontWeights.Medium);
-            _hwRamVal.Margin = new Thickness(0, 4, 0, 0);
-            _hwRamVal.TextTrimming = TextTrimming.CharacterEllipsis;
-            c1.Children.Add(_hwRamVal);
-            Grid.SetColumn(c1, 1);
-            hostGrid.Children.Add(c1);
-
-            StackPanel c2 = new StackPanel { Margin = new Thickness(0, 0, 20, 0) };
-            c2.Children.Add(Theme.MakeBoundText("显示器", 12, "TextMutedBrush", FontWeights.Normal));
-            _hwMonitorVal = Theme.MakeBoundNumText("-", 13, "TextBrush", FontWeights.Medium);
-            _hwMonitorVal.Margin = new Thickness(0, 4, 0, 0);
-            _hwMonitorVal.TextTrimming = TextTrimming.CharacterEllipsis;
-            c2.Children.Add(_hwMonitorVal);
-            Grid.SetColumn(c2, 2);
-            hostGrid.Children.Add(c2);
-
-            StackPanel c3 = new StackPanel();
-            c3.Children.Add(Theme.MakeBoundText("系统 / 主板", 12, "TextMutedBrush", FontWeights.Normal));
-            _hwOsVal = Theme.MakeBoundNumText("-", 13, "TextBrush", FontWeights.Medium);
-            _hwOsVal.Margin = new Thickness(0, 4, 0, 0);
-            _hwOsVal.TextTrimming = TextTrimming.CharacterEllipsis;
-            c3.Children.Add(_hwOsVal);
-            _hwBoardVal = Theme.MakeBoundText("", 12, "TextMutedBrush", FontWeights.Normal);
-            _hwBoardVal.Margin = new Thickness(0, 3, 0, 0);
-            _hwBoardVal.TextTrimming = TextTrimming.CharacterEllipsis;
-            c3.Children.Add(_hwBoardVal);
-            Grid.SetColumn(c3, 3);
-            hostGrid.Children.Add(c3);
-
-            hostSp.Children.Add(hostGrid);
-            hostSection.Child = hostSp;
-            panel.Children.Add(hostSection);
-
             PopulateHardwareStrip();
             UpdateHwChangeBar();
 
             return panel;
+        }
+
+        private static StackPanel MakeHostCell(int row, int col, string label, out TextBlock valBlock, bool tabular)
+        {
+            StackPanel sp = new StackPanel();
+            sp.Children.Add(Theme.MakeBoundText(label, 12, "TextMutedBrush", FontWeights.Normal));
+            valBlock = tabular
+                ? Theme.MakeBoundNumText("-", 13, "TextBrush", FontWeights.Medium)
+                : Theme.MakeBoundText("-", 13, "TextBrush", FontWeights.Medium);
+            valBlock.Margin = new Thickness(0, 3, 0, 0);
+            valBlock.TextTrimming = TextTrimming.CharacterEllipsis;
+            sp.Children.Add(valBlock);
+            Grid.SetRow(sp, row);
+            Grid.SetColumn(sp, col);
+            return sp;
         }
 
         private Border _proDetailsWrapper;
@@ -2497,7 +2491,7 @@ namespace PWAStats
         private Border MakeKpiCell(int col, string label, string labelTooltip, out TextBlock valBlock, out TextBlock subBlock, bool rightBorder)
         {
             Border cell = new Border();
-            cell.Padding = new Thickness(24, 22, 24, 22);
+            cell.Padding = new Thickness(24, 13, 24, 13);
             Theme.Bind(cell, Border.BorderBrushProperty, "BorderBrush");
             cell.BorderThickness = rightBorder ? new Thickness(0, 0, 1, 0) : new Thickness(0);
 
@@ -2857,33 +2851,44 @@ namespace PWAStats
             if (hw == null || _hwCpuVal == null) return;
 
             _hwCpuVal.Text = !string.IsNullOrEmpty(hw.cpu_short) ? hw.cpu_short : (!string.IsNullOrEmpty(hw.cpu_full) ? hw.cpu_full : "-");
-            string cpuTip = !string.IsNullOrEmpty(hw.cpu_full) ? hw.cpu_full : _hwCpuVal.Text;
-            if (!string.IsNullOrEmpty(hw.board_summary)) cpuTip += "\n主板：" + hw.board_summary;
-            if (!string.IsNullOrEmpty(hw.bios_summary)) cpuTip += "\nBIOS：" + hw.bios_summary;
-            _hwCpuVal.ToolTip = cpuTip;
+            _hwCpuVal.ToolTip = !string.IsNullOrEmpty(hw.cpu_full) ? hw.cpu_full : _hwCpuVal.Text;
+
+            _hwGpuVal.Text = !string.IsNullOrEmpty(hw.gpu_name) ? hw.gpu_name : (!string.IsNullOrEmpty(hw.gpu_short) ? hw.gpu_short : "-");
+            _hwGpuVal.ToolTip = _hwGpuVal.Text;
 
             _hwRamVal.Text = !string.IsNullOrEmpty(hw.ram_full) ? hw.ram_full : "-";
             _hwRamVal.ToolTip = !string.IsNullOrEmpty(hw.ram_part) ? ("模组型号：" + hw.ram_part) : _hwRamVal.Text;
-
-            _hwMonitorVal.Text = !string.IsNullOrEmpty(hw.monitor_full) ? hw.monitor_full : "-";
-            _hwMonitorVal.ToolTip = _hwMonitorVal.Text;
-
-            string osLine = !string.IsNullOrEmpty(hw.os_short) ? hw.os_short : "-";
-            if (!string.IsNullOrEmpty(hw.os_build)) osLine += " (" + hw.os_build + ")";
-            _hwOsVal.Text = osLine;
-            string osTip = !string.IsNullOrEmpty(hw.os_full) ? hw.os_full : osLine;
-            if (!string.IsNullOrEmpty(hw.board_summary)) osTip += "\n主板：" + hw.board_summary;
-            if (!string.IsNullOrEmpty(hw.bios_summary)) osTip += "\nBIOS：" + hw.bios_summary;
-            _hwOsVal.ToolTip = osTip;
 
             string boardLine = !string.IsNullOrEmpty(hw.board_short) ? hw.board_short : (!string.IsNullOrEmpty(hw.board_summary) ? hw.board_summary : "");
             if (!string.IsNullOrEmpty(hw.bios_version))
             {
                 boardLine = string.IsNullOrEmpty(boardLine) ? ("BIOS " + hw.bios_version) : (boardLine + " · BIOS " + hw.bios_version);
             }
-            _hwBoardVal.Text = boardLine;
-            _hwBoardVal.Visibility = string.IsNullOrEmpty(boardLine) ? Visibility.Collapsed : Visibility.Visible;
-            _hwBoardVal.ToolTip = osTip;
+            _hwBoardVal.Text = !string.IsNullOrEmpty(boardLine) ? boardLine : "-";
+            string boardTip = !string.IsNullOrEmpty(hw.board_summary) ? hw.board_summary : _hwBoardVal.Text;
+            if (!string.IsNullOrEmpty(hw.bios_summary)) boardTip += "\nBIOS：" + hw.bios_summary;
+            _hwBoardVal.ToolTip = boardTip;
+
+            string osLine = !string.IsNullOrEmpty(hw.os_full)
+                ? hw.os_full
+                : (!string.IsNullOrEmpty(hw.os_short) ? hw.os_short : "-");
+            if (string.IsNullOrEmpty(hw.os_full) && !string.IsNullOrEmpty(hw.os_build) && !string.IsNullOrEmpty(hw.os_short))
+            {
+                osLine = hw.os_short + " (" + hw.os_build + ")";
+            }
+            _hwOsVal.Text = osLine;
+            _hwOsVal.ToolTip = osLine;
+
+            _hwMonitorVal.Text = !string.IsNullOrEmpty(hw.monitor_full) ? hw.monitor_full : "-";
+            _hwMonitorVal.ToolTip = _hwMonitorVal.Text;
+        }
+
+        private void UpdateHostSectionVisibility(MatchRecord m)
+        {
+            if (_hostSection == null) return;
+            bool isLatest = m != null && _latestMatchId.HasValue && m.id == _latestMatchId.Value;
+            bool show = isLatest || MatchPresentation.IsRecentMatch(m);
+            _hostSection.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         }
 
         private void LoadStatusAndData()
@@ -3077,7 +3082,7 @@ namespace PWAStats
                 _kpiNetSub.Text = m.mode_tag == "offline" ? "本地对局" : "无网络记录";
             }
 
-            // Quick summary strip
+            // 3-Column Match Quick Summary (zero duplication with Current Host GPU)
             _quickSummaryGrid.Children.Clear();
             string resTxt = (m.res_w.HasValue && m.res_h.HasValue)
                 ? (m.res_w.Value.ToString(CultureInfo.InvariantCulture) + "×" + m.res_h.Value.ToString(CultureInfo.InvariantCulture) + (string.IsNullOrEmpty(m.msaa) ? "" : " " + m.msaa))
@@ -3091,24 +3096,24 @@ namespace PWAStats
 
             string[,] qItems = new string[,]
             {
-                { "显卡", string.IsNullOrEmpty(m.gpu_name) ? "-" : m.gpu_name },
                 { "画面", resTxt + " · " + MatchPresentation.FmtDisplayModeSimple(m.swapchain_mode) },
                 { "延迟范围", pingTxt },
                 { "收发丢包", dropTxt }
             };
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < 3; i++)
             {
-                StackPanel sp = new StackPanel { Margin = new Thickness(0, 0, i < 3 ? 20 : 0, 0) };
-                sp.Children.Add(Theme.MakeText(qItems[i, 0], 13, Theme.TextMuted, FontWeights.Normal));
+                StackPanel sp = new StackPanel();
+                sp.Children.Add(Theme.MakeText(qItems[i, 0], 12, Theme.TextMuted, FontWeights.Normal));
                 TextBlock qv = Theme.MakeNumText(qItems[i, 1], 13, Theme.Text, FontWeights.Normal);
-                qv.Margin = new Thickness(0, 2, 0, 0);
+                qv.Margin = new Thickness(0, 3, 0, 0);
                 qv.TextTrimming = TextTrimming.CharacterEllipsis;
                 qv.ToolTip = qItems[i, 1];
                 sp.Children.Add(qv);
-                Grid.SetColumn(sp, i);
+                Grid.SetColumn(sp, i * 2);
                 _quickSummaryGrid.Children.Add(sp);
             }
 
+            UpdateHostSectionVisibility(m);
             RenderVProfBars(m);
             RenderNetAndEnv(m);
         }
@@ -3279,21 +3284,18 @@ namespace PWAStats
                 ? ("通常 " + m.ping_p50.Value.ToString(CultureInfo.InvariantCulture) + " / P95 " + MatchPresentation.FmtNumInt(m.ping_p95) + " / 峰值 " + MatchPresentation.FmtNumInt(m.ping_p98) + " ms")
                 : "-";
             string spikeStr = m.spike_p95_fps.HasValue
-                ? (MatchPresentation.FmtNum(m.spike_p95_fps, 0) + " FPS (" + MatchPresentation.FmtNum(m.frame_1s95_ms, 2) + " ms)")
-                : "-";
-            string qualStr = m.quality_p50.HasValue
-                ? (MatchPresentation.FmtNumInt(m.quality_p50) + "% / " + MatchPresentation.FmtNumInt(m.quality_p5) + "%")
+                ? (MatchPresentation.FmtNum(m.spike_p95_fps, 0) + " FPS · " + MatchPresentation.FmtNum(m.frame_1s95_ms, 2) + " ms")
                 : "-";
             string[,] kvs = new string[,]
             {
+                { "本局显卡", string.IsNullOrEmpty(m.gpu_name) ? "-" : m.gpu_name },
                 { "显卡驱动版本", string.IsNullOrEmpty(m.driver_ver) ? "-" : m.driver_ver },
                 { "底层显示模式", MatchPresentation.FmtDisplayModeRaw(m.swapchain_mode) },
                 { "延迟分布", pingDist },
                 { "对局服务器 IP", string.IsNullOrEmpty(m.server_ip) ? "-" : m.server_ip },
                 { "有效 / 排除帧数", m.total_frames.ToString("N0", CultureInfo.InvariantCulture) + " / " + m.excluded_frames.ToString("N0", CultureInfo.InvariantCulture) },
-                { "显卡提交 (每秒最慢)", m.present_1s50_ms.HasValue ? (MatchPresentation.FmtNum(m.present_1s50_ms, 2) + " ms") : "-" },
                 { "极端尖峰 (95%秒)", spikeStr },
-                { "连接质量 (P50 / P5)", qualStr }
+                { "显卡提交 (每秒最慢)", m.present_1s50_ms.HasValue ? (MatchPresentation.FmtNum(m.present_1s50_ms, 2) + " ms") : "-" }
             };
             for (int r = 0; r < 4; r++) _envKvGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             for (int i = 0; i < 8; i++)
@@ -3334,7 +3336,7 @@ namespace PWAStats
 
         private Border MakeRecentHeader()
         {
-            Border b = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(10, 8, 10, 8) };
+            Border b = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(10, 6, 10, 6) };
             Theme.Bind(b, Border.BorderBrushProperty, "BorderBrush");
             Grid g = new Grid();
             AddRecentColumns(g);
@@ -3393,7 +3395,7 @@ namespace PWAStats
                 Background = normalBg,
                 BorderBrush = Theme.BorderHair,
                 BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(10, 9, 10, 9),
+                Padding = new Thickness(10, 6, 10, 6),
                 Cursor = Cursors.Hand
             };
             b.MouseEnter += delegate(object s, MouseEventArgs e)
@@ -3491,6 +3493,14 @@ namespace PWAStats
                 TextBlock metaTb = Theme.MakeText(meta, 13, Theme.TextSec, FontWeights.Normal);
                 metaTb.Margin = new Thickness(0, 2, 0, 0);
                 sp.Children.Add(metaTb);
+                if (ms.hw_snapshot != null && !string.IsNullOrEmpty(ms.hw_snapshot.summary))
+                {
+                    TextBlock snapTb = Theme.MakeText("快照：" + ms.hw_snapshot.summary, 12, Theme.TextMuted, FontWeights.Normal);
+                    snapTb.Margin = new Thickness(0, 3, 0, 0);
+                    snapTb.TextTrimming = TextTrimming.CharacterEllipsis;
+                    snapTb.ToolTip = ms.hw_snapshot.BuildToolTip();
+                    sp.Children.Add(snapTb);
+                }
                 Grid.SetColumn(sp, 0);
                 g.Children.Add(sp);
 
@@ -3562,8 +3572,18 @@ namespace PWAStats
                 "变更前 (" + dispBeforeStart + " ~ " + dispMs + " 前) vs 变更后 (" + dispMs + " 起 ~ " + dispAfterEnd + ")",
                 12, Theme.TextSec, FontWeights.Normal);
             caption.TextWrapping = TextWrapping.Wrap;
-            caption.Margin = new Thickness(0, 0, 0, 10);
+            bool hasSnap = ms.hw_snapshot != null && !string.IsNullOrEmpty(ms.hw_snapshot.summary);
+            caption.Margin = new Thickness(0, 0, 0, hasSnap ? 4 : 10);
             _abContent.Children.Add(caption);
+
+            if (hasSnap)
+            {
+                TextBlock snapLine = Theme.MakeText("节点快照：" + ms.hw_snapshot.summary, 12, Theme.TextMuted, FontWeights.Normal);
+                snapLine.TextWrapping = TextWrapping.Wrap;
+                snapLine.ToolTip = ms.hw_snapshot.BuildToolTip();
+                snapLine.Margin = new Thickness(0, 0, 0, 10);
+                _abContent.Children.Add(snapLine);
+            }
 
             _abContent.Children.Add(MakeAbRow("指标", "变更前", "变更后", "变化", Theme.TextMuted, Theme.TextMuted, true));
             _abContent.Children.Add(MakeAbMetricRow("对局数", res.before.count, res.after.count, 0, false, true));
@@ -4199,7 +4219,7 @@ namespace PWAStats
             TextBlock liveClock = Theme.MakeBoundNumText(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), 15, "AccentBrush", FontWeights.SemiBold);
             nowBox.Child = liveClock;
             nowPanel.Children.Add(nowBox);
-            TextBlock nowHint = Theme.MakeBoundText("保存时自动锁定此刻唯一时间戳", 12, "TextMutedBrush", FontWeights.Normal);
+            TextBlock nowHint = Theme.MakeBoundText("保存时自动锁定此刻时间戳，并附带当前主机 6 项硬件快照", 12, "TextMutedBrush", FontWeights.Normal);
             nowHint.Margin = new Thickness(0, 6, 0, 0);
             nowPanel.Children.Add(nowHint);
             sp.Children.Add(nowPanel);
@@ -4398,7 +4418,8 @@ namespace PWAStats
                     string mm = SelectedComboValue(minBox);
                     eventTs = string.Format(CultureInfo.InvariantCulture, "{0:yyyy-MM-dd} {1}:{2}:00", d, hh, mm);
                 }
-                _core.Store.AddMilestone(eventTs, titleStr, SelectedComboValue(catBox), (noteBox.Text ?? "").Trim());
+                HardwareSnapshot snap = !useCustom ? HardwareSnapshot.FromHardware(_core.Hardware) : null;
+                _core.Store.AddMilestone(eventTs, titleStr, SelectedComboValue(catBox), (noteBox.Text ?? "").Trim(), snap);
                 dlg.Close();
                 ShowToast("已添加变更节点");
                 LoadTrendsTab();
@@ -4560,7 +4581,7 @@ namespace PWAStats
                 {
                     win.SetProExpanded(true);
                     win.UpdateLayout();
-                    win.ScrollVertical(140);
+                    win.ScrollVertical(260);
                 }
                 else if (mode == "capture-hw-bottom")
                 {
@@ -4757,6 +4778,7 @@ namespace PWAStats
             HardwareInfo hw = core.Hardware;
             bool hwOk = hw != null
                 && !string.IsNullOrEmpty(hw.cpu_short)
+                && !string.IsNullOrEmpty(hw.gpu_name)
                 && !string.IsNullOrEmpty(hw.board_summary)
                 && !string.IsNullOrEmpty(hw.bios_version)
                 && !string.IsNullOrEmpty(hw.os_full)
@@ -4767,9 +4789,10 @@ namespace PWAStats
                 && hw.monitor_w > 0 && hw.monitor_h > 0 && hw.monitor_hz > 0
                 && hw.read_ms < 50.0;
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "Hardware_Read: read_ms={0:F2} cpu=\"{1}\" board=\"{2}\" bios=\"{3}\" os=\"{4}\" ram=\"{5}\" ram_part=\"{6}\" monitor=\"{7}\" ok={8}",
+                "Hardware_Read: read_ms={0:F2} cpu=\"{1}\" gpu=\"{2}\" board=\"{3}\" bios=\"{4}\" os=\"{5}\" ram=\"{6}\" ram_part=\"{7}\" monitor=\"{8}\" ok={9}",
                 hw != null ? hw.read_ms : -1.0,
                 hw != null ? hw.cpu_short : "",
+                hw != null ? hw.gpu_name : "",
                 hw != null ? hw.board_summary : "",
                 hw != null ? hw.bios_summary : "",
                 hw != null ? hw.os_full : "",
@@ -4778,8 +4801,9 @@ namespace PWAStats
                 hw != null ? hw.monitor_full : "",
                 hwOk));
 
-            // Synthetic hardware change detection check (isolated temp state.json)
+            // Synthetic hardware change detection + milestone snapshot round-trip check (isolated temp state.json)
             bool hwChangeOk = false;
+            bool msSnapOk = false;
             string synthHwState = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_hw_synth_" + Guid.NewGuid().ToString("N") + ".json");
             try
             {
@@ -4798,9 +4822,32 @@ namespace PWAStats
                 AppCore hwCore2 = new AppCore(synthHwState);
                 bool staysCleared = hwCore2.PendingHardwareChange == null;
                 hwChangeOk = detected && cleared && staysCleared;
+
+                Milestone nullSnapMs = hwCore2.Store.AddMilestone("2025-01-01 00:00:00", "Historical Entry", "系统", "manual", null);
+                StatsStore reloadedMsStore = new StatsStore(synthHwState);
+                List<Milestone> reloadedList = reloadedMsStore.ListMilestones();
+                Milestone rAuto = reloadedList.FirstOrDefault(x => addedMs != null && x.id == addedMs.id);
+                Milestone rHist = reloadedList.FirstOrDefault(x => nullSnapMs != null && x.id == nullSnapMs.id);
+                msSnapOk = rAuto != null
+                    && rAuto.hw_snapshot != null
+                    && !string.IsNullOrEmpty(rAuto.hw_snapshot.cpu)
+                    && !string.IsNullOrEmpty(rAuto.hw_snapshot.gpu)
+                    && !string.IsNullOrEmpty(rAuto.hw_snapshot.ram)
+                    && !string.IsNullOrEmpty(rAuto.hw_snapshot.board)
+                    && !string.IsNullOrEmpty(rAuto.hw_snapshot.os)
+                    && !string.IsNullOrEmpty(rAuto.hw_snapshot.monitor)
+                    && !string.IsNullOrEmpty(rAuto.hw_snapshot.summary)
+                    && rHist != null
+                    && rHist.hw_snapshot == null;
+
                 sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
                     "Synth_HwChange: detected={0} cleared={1} stays_cleared={2} ok={3}",
                     detected, cleared, staysCleared, hwChangeOk));
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "Synth_MilestoneSnap: has_snap={0} hist_null={1} ok={2}",
+                    rAuto != null && rAuto.hw_snapshot != null,
+                    rHist != null && rHist.hw_snapshot == null,
+                    msSnapOk));
             }
             finally
             {
@@ -4840,7 +4887,7 @@ namespace PWAStats
             }
             catch { }
             sb.AppendLine("SelfTest_Memory_MB: " + wsMb);
-            bool pass = pngDarkBytes > 1000 && pngLightBytes > 1000 && appIcon != null && promptOk && abSplitOk && consoleOk && sdrOk && rolloverOk && archiveOk && hwOk && hwChangeOk;
+            bool pass = pngDarkBytes > 1000 && pngLightBytes > 1000 && appIcon != null && promptOk && abSplitOk && consoleOk && sdrOk && rolloverOk && archiveOk && hwOk && hwChangeOk && msSnapOk;
             sb.AppendLine("RESULT: " + (pass ? "PASS" : "FAIL"));
 
             WriteSelfTestOutput(sb.ToString(), outPath);

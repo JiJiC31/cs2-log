@@ -90,6 +90,63 @@ namespace PWAStats
         }
     }
 
+    public class HardwareSnapshot
+    {
+        public string cpu { get; set; }
+        public string gpu { get; set; }
+        public string ram { get; set; }
+        public string board { get; set; }
+        public string os { get; set; }
+        public string monitor { get; set; }
+        public string summary { get; set; }
+
+        public static HardwareSnapshot FromHardware(HardwareInfo hw)
+        {
+            if (hw == null) return null;
+            string boardLine = !string.IsNullOrEmpty(hw.board_short) ? hw.board_short : (hw.board_summary ?? "");
+            if (!string.IsNullOrEmpty(hw.bios_version))
+            {
+                boardLine = string.IsNullOrEmpty(boardLine) ? ("BIOS " + hw.bios_version) : (boardLine + " · BIOS " + hw.bios_version);
+            }
+            string osLine = !string.IsNullOrEmpty(hw.os_short) ? hw.os_short : (hw.os_full ?? "");
+            if (!string.IsNullOrEmpty(hw.os_build) && !string.IsNullOrEmpty(hw.os_short))
+            {
+                osLine = hw.os_short + " (" + hw.os_build + ")";
+            }
+
+            List<string> sumParts = new List<string>();
+            if (!string.IsNullOrEmpty(hw.cpu_short)) sumParts.Add(hw.cpu_short);
+            else if (!string.IsNullOrEmpty(hw.cpu_full)) sumParts.Add(hw.cpu_full);
+            if (!string.IsNullOrEmpty(hw.gpu_short)) sumParts.Add(hw.gpu_short);
+            else if (!string.IsNullOrEmpty(hw.gpu_name)) sumParts.Add(hw.gpu_name);
+            if (!string.IsNullOrEmpty(hw.ram_short)) sumParts.Add(hw.ram_short);
+            if (!string.IsNullOrEmpty(hw.os_short)) sumParts.Add(hw.os_short);
+
+            return new HardwareSnapshot
+            {
+                cpu = !string.IsNullOrEmpty(hw.cpu_short) ? hw.cpu_short : (hw.cpu_full ?? ""),
+                gpu = !string.IsNullOrEmpty(hw.gpu_name) ? hw.gpu_name : (hw.gpu_short ?? ""),
+                ram = !string.IsNullOrEmpty(hw.ram_full) ? hw.ram_full : (hw.ram_short ?? ""),
+                board = boardLine,
+                os = osLine,
+                monitor = !string.IsNullOrEmpty(hw.monitor_full) ? hw.monitor_full : (hw.monitor_short ?? ""),
+                summary = string.Join(" · ", sumParts.ToArray())
+            };
+        }
+
+        public string BuildToolTip()
+        {
+            List<string> lines = new List<string>();
+            if (!string.IsNullOrEmpty(cpu)) lines.Add("处理器：" + cpu);
+            if (!string.IsNullOrEmpty(gpu)) lines.Add("显卡：" + gpu);
+            if (!string.IsNullOrEmpty(ram)) lines.Add("内存：" + ram);
+            if (!string.IsNullOrEmpty(board)) lines.Add("主板：" + board);
+            if (!string.IsNullOrEmpty(os)) lines.Add("系统：" + os);
+            if (!string.IsNullOrEmpty(monitor)) lines.Add("显示器：" + monitor);
+            return string.Join("\n", lines.ToArray());
+        }
+    }
+
     public class Milestone
     {
         public int id { get; set; }
@@ -98,6 +155,7 @@ namespace PWAStats
         public string category { get; set; }
         public string note { get; set; }
         public string created_at { get; set; }
+        public HardwareSnapshot hw_snapshot { get; set; }
     }
 
     public class ServerStatRow
@@ -2585,6 +2643,11 @@ namespace PWAStats
 
         public Milestone AddMilestone(string eventDate, string title, string category, string note)
         {
+            return AddMilestone(eventDate, title, category, note, null);
+        }
+
+        public Milestone AddMilestone(string eventDate, string title, string category, string note, HardwareSnapshot snapshot)
+        {
             lock (_lock)
             {
                 Milestone ms = new Milestone
@@ -2594,7 +2657,8 @@ namespace PWAStats
                     title = (title ?? "").Trim(),
                     category = (category ?? "").Trim(),
                     note = (note ?? "").Trim(),
-                    created_at = NowStr()
+                    created_at = NowStr(),
+                    hw_snapshot = snapshot
                 };
                 _state.milestones.Add(ms);
                 SaveLocked();
@@ -2619,6 +2683,8 @@ namespace PWAStats
     {
         public string cpu_full { get; set; }
         public string cpu_short { get; set; }
+        public string gpu_name { get; set; }
+        public string gpu_short { get; set; }
         public string board_vendor { get; set; }
         public string board_product { get; set; }
         public string board_short { get; set; }
@@ -2669,6 +2735,7 @@ namespace PWAStats
     public class HardwareFingerprint
     {
         public string cpu { get; set; }
+        public string gpu { get; set; }
         public string bios { get; set; }
         public string ram { get; set; }
         public string os { get; set; }
@@ -2808,7 +2875,7 @@ namespace PWAStats
             ReadBoardAndBios(hw);
             ReadOs(hw);
             ReadMemorySmbios(hw);
-            ReadPrimaryMonitor(hw);
+            ReadPrimaryMonitorAndGpu(hw);
             sw.Stop();
             hw.read_ms = Math.Round(sw.Elapsed.TotalMilliseconds, 2, MidpointRounding.AwayFromZero);
             return hw;
@@ -2819,6 +2886,7 @@ namespace PWAStats
             HardwareFingerprint fp = new HardwareFingerprint();
             if (hw == null) return fp;
             fp.cpu = (hw.cpu_short ?? "").Trim();
+            fp.gpu = (hw.gpu_short ?? hw.gpu_name ?? "").Trim();
             fp.bios = (hw.bios_version ?? "").Trim();
             fp.ram = (hw.ram_short ?? "").Trim();
             fp.os = (hw.os_build ?? "").Trim();
@@ -3190,12 +3258,14 @@ namespace PWAStats
             return "";
         }
 
-        private static void ReadPrimaryMonitor(HardwareInfo hw)
+        private static void ReadPrimaryMonitorAndGpu(HardwareInfo hw)
         {
             try
             {
                 string primaryAdapter = null;
+                string primaryGpu = "";
                 string firstAttached = null;
+                string firstAttachedGpu = "";
                 int devSize = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
 
                 for (uint i = 0; i < 32; i++)
@@ -3206,14 +3276,19 @@ namespace PWAStats
                     if ((dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0)
                     {
                         primaryAdapter = dd.DeviceName;
+                        primaryGpu = (dd.DeviceString ?? "").Trim();
                         break;
                     }
                     if (firstAttached == null && (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0)
                     {
                         firstAttached = dd.DeviceName;
+                        firstAttachedGpu = (dd.DeviceString ?? "").Trim();
                     }
                 }
                 if (string.IsNullOrEmpty(primaryAdapter)) primaryAdapter = firstAttached;
+                string gpuClean = !string.IsNullOrEmpty(primaryGpu) ? primaryGpu : firstAttachedGpu;
+                hw.gpu_name = gpuClean ?? "";
+                hw.gpu_short = hw.gpu_name;
 
                 DEVMODE dm = new DEVMODE();
                 dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
@@ -3348,6 +3423,15 @@ namespace PWAStats
                     singleTitle = "更换 CPU";
                 }
 
+                string pGpu = (prev.gpu ?? "").Trim();
+                string cGpu = (cur.gpu ?? "").Trim();
+                if (!string.IsNullOrEmpty(pGpu) && !string.Equals(pGpu, cGpu, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(cGpu))
+                {
+                    diffs.Add("显卡: " + pGpu + " → " + cGpu);
+                    hwChanged = true;
+                    singleTitle = "更换显卡";
+                }
+
                 string pRam = (prev.ram ?? "").Trim();
                 string cRam = (cur.ram ?? "").Trim();
                 if (!string.Equals(pRam, cRam, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(cRam))
@@ -3377,6 +3461,10 @@ namespace PWAStats
 
                 if (diffs.Count == 0)
                 {
+                    if (string.IsNullOrEmpty(pGpu) && !string.IsNullOrEmpty(cGpu))
+                    {
+                        Store.SetSetting("last_hw_fp", curJson);
+                    }
                     PendingHardwareChange = null;
                     return;
                 }
@@ -3403,7 +3491,7 @@ namespace PWAStats
                 if (PendingHardwareChange == null) return null;
                 HardwareChange ch = PendingHardwareChange;
                 string ts = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
-                Milestone ms = Store.AddMilestone(ts, ch.suggested_title, ch.suggested_category, ch.suggested_note);
+                Milestone ms = Store.AddMilestone(ts, ch.suggested_title, ch.suggested_category, ch.suggested_note, HardwareSnapshot.FromHardware(Hardware));
                 if (!string.IsNullOrEmpty(ch.new_fp_json))
                 {
                     Store.SetSetting("last_hw_fp", ch.new_fp_json);
@@ -3925,6 +4013,8 @@ namespace PWAStats
                 lines.Add("## 当前主机配置（供参考，非历史局快照）");
                 if (!string.IsNullOrEmpty(hw.cpu_full) || !string.IsNullOrEmpty(hw.cpu_short))
                     lines.Add("- 处理器：" + (!string.IsNullOrEmpty(hw.cpu_full) ? hw.cpu_full : hw.cpu_short));
+                if (!string.IsNullOrEmpty(hw.gpu_name))
+                    lines.Add("- 显卡：" + hw.gpu_name);
                 if (!string.IsNullOrEmpty(hw.board_summary) || !string.IsNullOrEmpty(hw.bios_summary))
                     lines.Add(string.Format(Inv, "- 主板与 BIOS：{0} / BIOS {1}",
                         string.IsNullOrEmpty(hw.board_summary) ? "-" : hw.board_summary,
@@ -3998,7 +4088,7 @@ namespace PWAStats
             ExportMatchPng(m, outputPath, isLight, null);
         }
 
-        private static bool IsRecentMatch(MatchRecord m)
+        public static bool IsRecentMatch(MatchRecord m)
         {
             if (m == null || string.IsNullOrEmpty(m.ended_at)) return false;
             DateTime ended;
