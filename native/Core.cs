@@ -37,6 +37,8 @@ namespace PWAStats
         public string map_name { get; set; }
         public string server_ip { get; set; }
         public string mode_tag { get; set; }
+        public string source_tag { get; set; }
+        public string sdr_dc { get; set; }
         public int total_frames { get; set; }
         public int valid_sec { get; set; }
         public int excluded_frames { get; set; }
@@ -161,6 +163,8 @@ namespace PWAStats
     public class ServerStatRow
     {
         public string server_ip { get; set; }
+        public string sdr_dc { get; set; }
+        public string region_label { get; set; }
         public int matches { get; set; }
         public double? avg_ping_p50 { get; set; }
         public double? avg_ping_p95 { get; set; }
@@ -246,6 +250,8 @@ namespace PWAStats
     internal class NetInfo
     {
         public string server_ip;
+        public bool is_sdr;
+        public string sdr_dc;
         public double? dl_drop_pct;
         public double? dl_ooo_pct;
         public double? dl_dup_pct;
@@ -271,6 +277,12 @@ namespace PWAStats
     internal class VProfInfo
     {
         public string ended_at;
+        public bool has_ts;
+        public int ts_mm;
+        public int ts_dd;
+        public int ts_hh;
+        public int ts_mi;
+        public int ts_ss;
         public int total_frames;
         public int valid_sec;
         public int excluded_frames;
@@ -321,9 +333,16 @@ namespace PWAStats
     {
         public int files_total;
         public int files_parsed;
+        public int files_failed;
         public int matches_added;
         public int matches_total;
+        public bool save_ok;
         public int elapsed_ms;
+
+        public SyncSummary()
+        {
+            save_ok = true;
+        }
     }
 
     public class LogDiagnostics
@@ -371,8 +390,89 @@ namespace PWAStats
         private static readonly Regex CondebugOptRe = new Regex(@"(?:^|\s)-condebug(?:\s|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex AppendOptRe = new Regex(@"(?:^|\s)-consolelog_append(?:\s|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex CsgoPathRe = new Regex(@"([A-Za-z]:(?:\\\\|/|\\)[^""'\r\n<>|*?\t]*?Counter-Strike Global Offensive)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        private static readonly Regex VdfTokenRe = new Regex(@"""((?:\\.|[^""\\])*)""|([{}])", RegexOptions.Compiled);
         private static readonly Regex InstallDirRe = new Regex(@"""installdir""\s*""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private struct VdfToken
+        {
+            public bool IsBrace;
+            public string Value;
+        }
+
+        private static List<VdfToken> TokenizeVdf(string text)
+        {
+            List<VdfToken> tokens = new List<VdfToken>();
+            if (string.IsNullOrEmpty(text)) return tokens;
+            int n = text.Length;
+            int i = 0;
+            while (i < n)
+            {
+                char ch = text[i];
+                if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n')
+                {
+                    i++;
+                    continue;
+                }
+                if (ch == '/' && i + 1 < n && text[i + 1] == '/')
+                {
+                    i += 2;
+                    while (i < n && text[i] != '\n') i++;
+                    continue;
+                }
+                if (ch == '{' || ch == '}')
+                {
+                    VdfToken bt = new VdfToken();
+                    bt.IsBrace = true;
+                    bt.Value = ch == '{' ? "{" : "}";
+                    tokens.Add(bt);
+                    i++;
+                    continue;
+                }
+                if (ch == '"')
+                {
+                    i++;
+                    StringBuilder sb = new StringBuilder();
+                    while (i < n)
+                    {
+                        char c = text[i++];
+                        if (c == '\\' && i < n)
+                        {
+                            char esc = text[i++];
+                            if (esc == '\\') sb.Append('\\');
+                            else if (esc == '"') sb.Append('"');
+                            else if (esc == 'n') sb.Append('\n');
+                            else if (esc == 'r') sb.Append('\r');
+                            else if (esc == 't') sb.Append('\t');
+                            else sb.Append(esc);
+                        }
+                        else if (c == '"')
+                        {
+                            break;
+                        }
+                        else
+                        {
+                            sb.Append(c);
+                        }
+                    }
+                    VdfToken st = new VdfToken();
+                    st.IsBrace = false;
+                    st.Value = sb.ToString();
+                    tokens.Add(st);
+                    continue;
+                }
+                i++;
+            }
+            return tokens;
+        }
+
+        private static bool IsAllDigits(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (s[i] < '0' || s[i] > '9') return false;
+            }
+            return true;
+        }
         private static readonly HashSet<string> AppDataExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".json", ".ini", ".cfg", ".txt", ".conf", ".log" };
         private static readonly string CsgoSubPath = Path.Combine("steamapps", "common", "Counter-Strike Global Offensive", "game", "csgo");
         private const string ConsoleLogName = "console.log";
@@ -548,13 +648,13 @@ namespace PWAStats
             string currentLibPath = null;
             bool currentLibHas730 = false;
 
-            MatchCollection matches = VdfTokenRe.Matches(text);
-            for (int i = 0; i < matches.Count; i++)
+            List<VdfToken> tokens = TokenizeVdf(text);
+            for (int i = 0; i < tokens.Count; i++)
             {
-                Match m = matches[i];
-                if (m.Groups[2].Success)
+                VdfToken tok = tokens[i];
+                if (tok.IsBrace)
                 {
-                    string brace = m.Groups[2].Value;
+                    string brace = tok.Value;
                     if (brace == "{")
                     {
                         string sec = (pendingKey ?? "").ToLowerInvariant();
@@ -581,9 +681,9 @@ namespace PWAStats
                         pendingKey = null;
                     }
                 }
-                else if (m.Groups[1].Success)
+                else
                 {
-                    string val = m.Groups[1].Value.Replace("\\\\", "\\");
+                    string val = tok.Value;
                     if (pendingKey == null)
                     {
                         pendingKey = val;
@@ -591,7 +691,11 @@ namespace PWAStats
                     else
                     {
                         string keyLow = pendingKey.ToLowerInvariant();
-                        if (stack.Count == 2 && keyLow == "path")
+                        if (stack.Count == 1 && stack[0] == "libraryfolders" && IsAllDigits(pendingKey) && !string.IsNullOrEmpty(val))
+                        {
+                            AddUnique(allLibs, NormalizeWinPath(val));
+                        }
+                        else if (stack.Count == 2 && keyLow == "path")
                         {
                             currentLibPath = val;
                         }
@@ -654,13 +758,13 @@ namespace PWAStats
             List<string> stack = new List<string>();
             string pendingKey = null;
 
-            MatchCollection matches = VdfTokenRe.Matches(text);
-            for (int i = 0; i < matches.Count; i++)
+            List<VdfToken> tokens = TokenizeVdf(text);
+            for (int i = 0; i < tokens.Count; i++)
             {
-                Match m = matches[i];
-                if (m.Groups[2].Success)
+                VdfToken tok = tokens[i];
+                if (tok.IsBrace)
                 {
-                    string brace = m.Groups[2].Value;
+                    string brace = tok.Value;
                     if (brace == "{")
                     {
                         string sec = (pendingKey ?? "").ToLowerInvariant();
@@ -677,9 +781,9 @@ namespace PWAStats
                         pendingKey = null;
                     }
                 }
-                else if (m.Groups[1].Success)
+                else
                 {
-                    string val = m.Groups[1].Value.Replace("\\\\", "\\").Replace("\\\"", "\"");
+                    string val = tok.Value;
                     if (pendingKey == null)
                     {
                         pendingKey = val;
@@ -745,8 +849,8 @@ namespace PWAStats
 
                     bool hasCd = !string.IsNullOrEmpty(opts) && CondebugOptRe.IsMatch(opts);
                     bool take = !hasBest
-                        || (hasCd && !bestCondebug)
-                        || (hasCd == bestCondebug && lastPlayed > bestLastPlayed);
+                        || lastPlayed > bestLastPlayed
+                        || (lastPlayed == bestLastPlayed && hasCd && !bestCondebug);
 
                     if (take)
                     {
@@ -1199,36 +1303,109 @@ namespace PWAStats
             return d.TryGetValue(key, out v) ? (double?)v : null;
         }
 
-        private static NetInfo ParseNetworkingBlock(List<string> lines, int startIdx, out int nextIdx)
+        private static bool TryParseInt(string s, out int value)
+        {
+            return int.TryParse(s, NumberStyles.Integer, Inv, out value);
+        }
+
+        private static bool TryParseDouble(string s, out double value)
+        {
+            return double.TryParse(s, NumberStyles.Float, Inv, out value);
+        }
+
+        private sealed class LookaheadLineReader : IDisposable
+        {
+            private readonly StreamReader _sr;
+            private readonly List<string> _buf = new List<string>(8);
+            private bool _eof;
+
+            public LookaheadLineReader(string filepath, Encoding encoding)
+            {
+                FileStream fs = new FileStream(filepath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                _sr = new StreamReader(fs, encoding, false);
+            }
+
+            public string Peek(int offset)
+            {
+                while (_buf.Count <= offset && !_eof)
+                {
+                    string ln = _sr.ReadLine();
+                    if (ln == null) _eof = true;
+                    else _buf.Add(ln);
+                }
+                return offset < _buf.Count ? _buf[offset] : null;
+            }
+
+            public string ReadLine()
+            {
+                if (_buf.Count > 0)
+                {
+                    string first = _buf[0];
+                    _buf.RemoveAt(0);
+                    return first;
+                }
+                if (_eof) return null;
+                string ln = _sr.ReadLine();
+                if (ln == null) _eof = true;
+                return ln;
+            }
+
+            public void Dispose()
+            {
+                _sr.Dispose();
+            }
+        }
+
+        private struct ParsedMatchEntry
+        {
+            public MatchRecord Record;
+            public bool HasTs;
+            public int Month;
+            public int Day;
+            public int Hour;
+            public int Minute;
+            public int Second;
+        }
+
+        private static NetInfo ParseNetworkingBlock(LookaheadLineReader reader, string firstLine)
         {
             NetInfo net = new NetInfo();
-            string firstBody = StripPrefix(lines[startIdx]);
+            string firstBody = StripPrefix(firstLine);
             Match mIp = NetSummaryRe.Match(firstBody);
             if (mIp.Success) net.server_ip = mIp.Groups[1].Value;
+            if (firstBody.IndexOf("SDR", StringComparison.Ordinal) >= 0) net.is_sdr = true;
 
             string section = null;
             bool inRouterSection = false;
             string sdrDataCenter = null;
-            int idx = startIdx + 1;
-            int n = lines.Count;
             const string prefix = "[Networking]";
 
-            while (idx < n)
+            while (true)
             {
-                string body = StripPrefix(lines[idx]);
+                string nextLine = reader.Peek(0);
+                if (nextLine == null) break;
+                string body = StripPrefix(nextLine);
                 if (!body.StartsWith(prefix, StringComparison.Ordinal)) break;
+                reader.ReadLine();
+
                 string payload = body.Substring(prefix.Length).Trim();
-                if (payload.Length == 0)
+                if (payload.Length == 0) continue;
+
+                if (payload.StartsWith("End-to-end connection:", StringComparison.Ordinal))
                 {
-                    idx++;
+                    inRouterSection = false;
+                    section = null;
                     continue;
                 }
-
                 if (payload.StartsWith("Remote host is in data center", StringComparison.Ordinal))
                 {
                     Match mDc = Regex.Match(payload, @"'([^']+)'");
-                    if (mDc.Success) sdrDataCenter = mDc.Groups[1].Value;
-                    idx++;
+                    if (mDc.Success)
+                    {
+                        sdrDataCenter = mDc.Groups[1].Value.Trim().ToLowerInvariant();
+                        net.sdr_dc = sdrDataCenter;
+                        net.is_sdr = true;
+                    }
                     continue;
                 }
                 if (payload.StartsWith("Primary router:", StringComparison.Ordinal)
@@ -1241,37 +1418,28 @@ namespace PWAStats
                     }
                     inRouterSection = true;
                     section = null;
-                    idx++;
                     continue;
                 }
-                if (inRouterSection)
-                {
-                    idx++;
-                    continue;
-                }
+                if (inRouterSection) continue;
 
                 if (payload.StartsWith("Lifetime stats received from remote host", StringComparison.Ordinal))
                 {
                     section = "ul";
-                    idx++;
                     continue;
                 }
                 if (payload.StartsWith("No lifetime stats received from remote host", StringComparison.Ordinal))
                 {
                     section = null;
-                    idx++;
                     continue;
                 }
                 if (payload.StartsWith("Rate stats received from remote host", StringComparison.Ordinal))
                 {
                     section = null;
-                    idx++;
                     continue;
                 }
                 if (payload.StartsWith("Lifetime stats:", StringComparison.Ordinal))
                 {
                     section = "dl";
-                    idx++;
                     continue;
                 }
 
@@ -1280,9 +1448,9 @@ namespace PWAStats
                     if (payload.StartsWith("Recv", StringComparison.Ordinal))
                     {
                         Match m = NetRecvRe.Match(payload);
-                        if (m.Success)
+                        int pkts;
+                        if (m.Success && TryParseInt(m.Groups[1].Value.Replace(",", ""), out pkts))
                         {
-                            int pkts = int.Parse(m.Groups[1].Value.Replace(",", ""), Inv);
                             if (section == "dl") net.dl_pkts_recv = pkts;
                             else net.ul_pkts_recv = pkts;
                         }
@@ -1290,9 +1458,9 @@ namespace PWAStats
                     else if (payload.StartsWith("Dropped", StringComparison.Ordinal))
                     {
                         Match m = NetDroppedRe.Match(payload);
-                        if (m.Success)
+                        double val;
+                        if (m.Success && TryParseDouble(m.Groups[1].Value, out val))
                         {
-                            double val = double.Parse(m.Groups[1].Value, Inv);
                             if (section == "dl") net.dl_drop_pct = val;
                             else net.ul_drop_pct = val;
                         }
@@ -1300,9 +1468,9 @@ namespace PWAStats
                     else if (payload.StartsWith("OutOfOrder", StringComparison.Ordinal))
                     {
                         Match m = NetOooRe.Match(payload);
-                        if (m.Success)
+                        double val;
+                        if (m.Success && TryParseDouble(m.Groups[1].Value, out val))
                         {
-                            double val = double.Parse(m.Groups[1].Value, Inv);
                             if (section == "dl") net.dl_ooo_pct = val;
                             else net.ul_ooo_pct = val;
                         }
@@ -1310,51 +1478,61 @@ namespace PWAStats
                     else if (payload.StartsWith("Duplicate", StringComparison.Ordinal) && section == "dl")
                     {
                         Match m = NetDupRe.Match(payload);
-                        if (m.Success)
+                        double val;
+                        if (m.Success && TryParseDouble(m.Groups[1].Value, out val))
                         {
-                            net.dl_dup_pct = double.Parse(m.Groups[1].Value, Inv);
+                            net.dl_dup_pct = val;
                         }
                     }
                     else if (payload.StartsWith("Ping histogram:", StringComparison.Ordinal) && section == "dl")
                     {
-                        if (idx + 3 < n)
+                        string hLine = reader.Peek(0);
+                        string pLine = reader.Peek(2);
+                        if (hLine != null && pLine != null)
                         {
-                            net.ping_hist = ParseHistogramPcts(lines[idx + 1], lines[idx + 3]);
-                            idx += 4;
-                            continue;
+                            net.ping_hist = ParseHistogramPcts(hLine, pLine);
+                            reader.ReadLine();
+                            reader.ReadLine();
+                            reader.ReadLine();
                         }
                     }
                     else if (payload.StartsWith("Ping distribution:", StringComparison.Ordinal) && section == "dl")
                     {
-                        if (idx + 2 < n)
+                        string hLine = reader.Peek(0);
+                        string vLine = reader.Peek(1);
+                        if (hLine != null && vLine != null)
                         {
-                            Dictionary<string, int> dist = ParseKvDistribution(lines[idx + 1], lines[idx + 2], "ms");
+                            Dictionary<string, int> dist = ParseKvDistribution(hLine, vLine, "ms");
                             net.ping_p5 = TryGetInt(dist, "5th");
                             net.ping_p50 = TryGetInt(dist, "50th");
                             net.ping_p75 = TryGetInt(dist, "75th");
                             net.ping_p95 = TryGetInt(dist, "95th");
                             net.ping_p98 = TryGetInt(dist, "98th");
-                            idx += 3;
-                            continue;
+                            reader.ReadLine();
+                            reader.ReadLine();
                         }
                     }
                     else if (payload.StartsWith("Connection quality distribution:", StringComparison.Ordinal) && section == "dl")
                     {
-                        if (idx + 2 < n)
+                        string hLine = reader.Peek(0);
+                        string vLine = reader.Peek(1);
+                        if (hLine != null && vLine != null)
                         {
-                            Dictionary<string, int> dist = ParseKvDistribution(lines[idx + 1], lines[idx + 2], "%");
+                            Dictionary<string, int> dist = ParseKvDistribution(hLine, vLine, "%");
                             net.quality_p50 = TryGetInt(dist, "50th");
                             net.quality_p25 = TryGetInt(dist, "25th");
                             net.quality_p5 = TryGetInt(dist, "5th");
-                            idx += 3;
-                            continue;
+                            reader.ReadLine();
+                            reader.ReadLine();
                         }
                     }
                     else if (payload.StartsWith("Latency variance histogram:", StringComparison.Ordinal))
                     {
-                        if (idx + 3 < n)
+                        string hLine = reader.Peek(0);
+                        string pLine = reader.Peek(2);
+                        if (hLine != null && pLine != null)
                         {
-                            Dictionary<string, double> hist = ParseHistogramPcts(lines[idx + 1], lines[idx + 3]);
+                            Dictionary<string, double> hist = ParseHistogramPcts(hLine, pLine);
                             if (section == "dl")
                             {
                                 net.dl_jitter_hist = hist;
@@ -1365,78 +1543,80 @@ namespace PWAStats
                                 net.ul_jitter_hist = hist;
                                 net.ul_jitter_lt1_pct = TryGetDouble(hist, "<1");
                             }
-                            idx += 4;
-                            continue;
+                            reader.ReadLine();
+                            reader.ReadLine();
+                            reader.ReadLine();
                         }
                     }
                 }
-
-                idx++;
             }
 
             if (string.IsNullOrEmpty(net.server_ip) && !string.IsNullOrEmpty(sdrDataCenter))
             {
                 net.server_ip = "SDR:" + sdrDataCenter;
             }
-            nextIdx = idx;
             return net;
         }
 
-        private static VProfInfo ParseVProfBlock(List<string> lines, int startIdx, DateTime baseDate, bool preferPast, out int nextIdx)
+        private static VProfInfo ParseVProfBlock(LookaheadLineReader reader, string firstLine, DateTime baseDate, bool preferPast)
         {
-            string rawFirst = lines[startIdx].TrimStart('\uFEFF').TrimEnd('\r', '\n');
+            string rawFirst = firstLine.TrimStart('\uFEFF').TrimEnd('\r', '\n');
             Match mTs = TsRe.Match(rawFirst);
-            string endedAt;
-            string body;
+            string endedAt = baseDate.ToString("yyyy-MM-dd", Inv) + " 00:00:00";
+            string body = rawFirst;
+            bool hasTs = false;
+            int mm = 0, dd = 0, hh = 0, mi = 0, ss = 0;
+
             if (mTs.Success)
             {
-                endedAt = ResolveTimestamp(
-                    int.Parse(mTs.Groups[1].Value, Inv),
-                    int.Parse(mTs.Groups[2].Value, Inv),
-                    int.Parse(mTs.Groups[3].Value, Inv),
-                    int.Parse(mTs.Groups[4].Value, Inv),
-                    int.Parse(mTs.Groups[5].Value, Inv),
-                    baseDate,
-                    preferPast);
                 body = mTs.Groups[6].Value;
-            }
-            else
-            {
-                endedAt = baseDate.ToString("yyyy-MM-dd", Inv) + " 00:00:00";
-                body = rawFirst;
+                if (TryParseInt(mTs.Groups[1].Value, out mm) &&
+                    TryParseInt(mTs.Groups[2].Value, out dd) &&
+                    TryParseInt(mTs.Groups[3].Value, out hh) &&
+                    TryParseInt(mTs.Groups[4].Value, out mi) &&
+                    TryParseInt(mTs.Groups[5].Value, out ss))
+                {
+                    hasTs = true;
+                    endedAt = ResolveTimestamp(mm, dd, hh, mi, ss, baseDate, preferPast);
+                }
             }
 
             Match mSum = VProfSummaryRe.Match(body);
-            if (!mSum.Success)
+            if (!mSum.Success) return null;
+
+            int totalFrames, validSec, excludedFrames;
+            if (!TryParseInt(mSum.Groups[1].Value, out totalFrames) ||
+                !TryParseInt(mSum.Groups[2].Value, out validSec) ||
+                !TryParseInt(mSum.Groups[3].Value, out excludedFrames))
             {
-                nextIdx = startIdx + 1;
                 return null;
             }
-
-            int totalFrames = int.Parse(mSum.Groups[1].Value, Inv);
-            int validSec = int.Parse(mSum.Groups[2].Value, Inv);
-            int excludedFrames = int.Parse(mSum.Groups[3].Value, Inv);
 
             double? avgFps = null;
             double? p1Fps = null;
             List<VProfDetail> details = new List<VProfDetail>();
-            int idx = startIdx + 1;
-            int n = lines.Count;
             const string prefix = "[VProf]";
 
-            while (idx < n)
+            while (true)
             {
-                string lineBody = StripPrefix(lines[idx]);
+                string nextLine = reader.Peek(0);
+                if (nextLine == null) break;
+                string lineBody = StripPrefix(nextLine);
                 if (!lineBody.StartsWith(prefix, StringComparison.Ordinal)) break;
+                reader.ReadLine();
 
                 if (!avgFps.HasValue)
                 {
                     Match mFps = VProfFpsRe.Match(lineBody);
                     if (mFps.Success)
                     {
-                        avgFps = double.Parse(mFps.Groups[1].Value, Inv);
-                        p1Fps = double.Parse(mFps.Groups[2].Value, Inv);
-                        idx++;
+                        double af, pf;
+                        if (TryParseDouble(mFps.Groups[1].Value, out af) &&
+                            TryParseDouble(mFps.Groups[2].Value, out pf))
+                        {
+                            avgFps = af;
+                            p1Fps = pf;
+                        }
                         continue;
                     }
                 }
@@ -1444,33 +1624,43 @@ namespace PWAStats
                 Match mRow = VProfRowRe.Match(lineBody);
                 if (mRow.Success)
                 {
-                    VProfDetail d = new VProfDetail();
-                    d.metric_name = mRow.Groups[1].Value.Trim();
-                    d.avg_ms = double.Parse(mRow.Groups[2].Value, Inv);
-                    d.p99_ms = double.Parse(mRow.Groups[3].Value, Inv);
-                    d.active_n = int.Parse(mRow.Groups[4].Value, Inv);
-                    d.max1s_p50_ms = double.Parse(mRow.Groups[7].Value, Inv);
-                    d.max1s_p95_ms = double.Parse(mRow.Groups[8].Value, Inv);
-                    details.Add(d);
-                    idx++;
+                    double avgMs, p99Ms, max1s50, max1s95;
+                    int activeN;
+                    if (TryParseDouble(mRow.Groups[2].Value, out avgMs) &&
+                        TryParseDouble(mRow.Groups[3].Value, out p99Ms) &&
+                        TryParseInt(mRow.Groups[4].Value, out activeN) &&
+                        TryParseDouble(mRow.Groups[7].Value, out max1s50) &&
+                        TryParseDouble(mRow.Groups[8].Value, out max1s95))
+                    {
+                        VProfDetail d = new VProfDetail();
+                        d.metric_name = mRow.Groups[1].Value.Trim();
+                        d.avg_ms = avgMs;
+                        d.p99_ms = p99Ms;
+                        d.active_n = activeN;
+                        d.max1s_p50_ms = max1s50;
+                        d.max1s_p95_ms = max1s95;
+                        details.Add(d);
+                    }
                     continue;
                 }
 
                 string payload = lineBody.Substring(prefix.Length).Trim();
                 if (payload.Length == 0 && details.Count > 0)
                 {
-                    idx++;
                     break;
                 }
-
-                idx++;
             }
 
-            nextIdx = idx;
             if (!avgFps.HasValue || !p1Fps.HasValue) return null;
 
             VProfInfo info = new VProfInfo();
             info.ended_at = endedAt;
+            info.has_ts = hasTs;
+            info.ts_mm = mm;
+            info.ts_dd = dd;
+            info.ts_hh = hh;
+            info.ts_mi = mi;
+            info.ts_ss = ss;
             info.total_frames = totalFrames;
             info.valid_sec = validSec;
             info.excluded_frames = excludedFrames;
@@ -1605,6 +1795,25 @@ namespace PWAStats
             if (netData.ul_jitter_hist != null) netHist["ul_jitter"] = netData.ul_jitter_hist;
             if (netData.ping_hist != null) netHist["ping"] = netData.ping_hist;
 
+            string sdrDc = !string.IsNullOrEmpty(netData.sdr_dc) ? netData.sdr_dc.Trim().ToLowerInvariant() : null;
+            if (string.IsNullOrEmpty(sdrDc) && !string.IsNullOrEmpty(resolvedIp) && resolvedIp.StartsWith("SDR:", StringComparison.OrdinalIgnoreCase))
+            {
+                sdrDc = resolvedIp.Substring(4).Trim().ToLowerInvariant();
+            }
+            string sourceTag;
+            if (netData.is_sdr || !string.IsNullOrEmpty(sdrDc) || (!string.IsNullOrEmpty(resolvedIp) && resolvedIp.StartsWith("SDR:", StringComparison.OrdinalIgnoreCase)))
+            {
+                sourceTag = "sdr";
+            }
+            else if (LogDiscover.IsPwaLogFile(filename))
+            {
+                sourceTag = "pwa";
+            }
+            else
+            {
+                sourceTag = "console";
+            }
+
             MatchRecord m = new MatchRecord();
             m.match_uid = matchUid;
             m.filename = filename;
@@ -1613,6 +1822,8 @@ namespace PWAStats
             m.map_name = mapName;
             m.server_ip = resolvedIp;
             m.mode_tag = modeTag;
+            m.source_tag = sourceTag;
+            m.sdr_dc = sdrDc;
             m.total_frames = totalFrames;
             m.valid_sec = validSec;
             m.excluded_frames = vprof.excluded_frames;
@@ -1660,13 +1871,74 @@ namespace PWAStats
             return m;
         }
 
-        private static void FlushPending(ref PendingMatch pending, string filename, string fallbackSteamId, List<MatchRecord> matches)
+        private static void AddParsedEntry(List<ParsedMatchEntry> entries, MatchRecord rec, VProfInfo vprof)
+        {
+            ParsedMatchEntry entry = new ParsedMatchEntry();
+            entry.Record = rec;
+            if (vprof != null && vprof.has_ts)
+            {
+                entry.HasTs = true;
+                entry.Month = vprof.ts_mm;
+                entry.Day = vprof.ts_dd;
+                entry.Hour = vprof.ts_hh;
+                entry.Minute = vprof.ts_mi;
+                entry.Second = vprof.ts_ss;
+            }
+            entries.Add(entry);
+        }
+
+        private static void FlushPending(ref PendingMatch pending, string filename, string fallbackSteamId, List<ParsedMatchEntry> entries)
         {
             if (pending != null)
             {
                 string sid = !string.IsNullOrEmpty(pending.steam_id) ? pending.steam_id : fallbackSteamId;
-                matches.Add(FinalizeMatch(filename, sid, pending.launch, pending.map_name, pending.server_ip, pending.vprof, null));
+                MatchRecord rec = FinalizeMatch(filename, sid, pending.launch, pending.map_name, pending.server_ip, pending.vprof, null);
+                AddParsedEntry(entries, rec, pending.vprof);
                 pending = null;
+            }
+        }
+
+        private static void ResolveMonotonicYears(List<ParsedMatchEntry> entries, DateTime lastWriteDate)
+        {
+            if (entries == null || entries.Count == 0) return;
+            DateTime anchor = lastWriteDate.Date;
+            for (int i = entries.Count - 1; i >= 0; i--)
+            {
+                ParsedMatchEntry e = entries[i];
+                if (!e.HasTs) continue;
+
+                int year = anchor.Year;
+                DateTime resolved = anchor;
+                bool ok = false;
+                for (int back = 0; back < 8; back++)
+                {
+                    int candYear = year - back;
+                    if (candYear < 1) break;
+                    DateTime cand;
+                    try
+                    {
+                        cand = new DateTime(candYear, e.Month, e.Day);
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    if ((cand - anchor).Days > 2)
+                    {
+                        continue;
+                    }
+                    resolved = cand;
+                    ok = true;
+                    break;
+                }
+
+                if (ok)
+                {
+                    anchor = resolved;
+                    string newEndedAt = string.Format(Inv, "{0:yyyy-MM-dd} {1:D2}:{2:D2}:{3:D2}", resolved, e.Hour, e.Minute, e.Second);
+                    e.Record.ended_at = newEndedAt;
+                    e.Record.match_uid = ComputeMatchUid(newEndedAt, e.Record.total_frames, e.Record.avg_fps);
+                }
             }
         }
 
@@ -1679,14 +1951,24 @@ namespace PWAStats
             Match mFile = FilenameRe.Match(filename);
             if (mFile.Success)
             {
-                isPwaLog = true;
-                fileSteamId = mFile.Groups[1].Value;
-                baseDate = new DateTime(
-                    int.Parse(mFile.Groups[2].Value, Inv),
-                    int.Parse(mFile.Groups[3].Value, Inv),
-                    int.Parse(mFile.Groups[4].Value, Inv));
+                int fy, fm, fd;
+                if (TryParseInt(mFile.Groups[2].Value, out fy) &&
+                    TryParseInt(mFile.Groups[3].Value, out fm) &&
+                    TryParseInt(mFile.Groups[4].Value, out fd))
+                {
+                    try
+                    {
+                        baseDate = new DateTime(fy, fm, fd);
+                        isPwaLog = true;
+                        fileSteamId = mFile.Groups[1].Value;
+                    }
+                    catch
+                    {
+                        baseDate = DateTime.Today;
+                    }
+                }
             }
-            else
+            if (!isPwaLog)
             {
                 try
                 {
@@ -1695,17 +1977,6 @@ namespace PWAStats
                 catch
                 {
                     baseDate = DateTime.Today;
-                }
-            }
-
-            List<string> lines = new List<string>(2048);
-            using (FileStream fs = new FileStream(filepath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (StreamReader sr = new StreamReader(fs, Utf8Safe, false))
-            {
-                string ln;
-                while ((ln = sr.ReadLine()) != null)
-                {
-                    lines.Add(ln);
                 }
             }
 
@@ -1718,211 +1989,220 @@ namespace PWAStats
 
             NetInfo pendingNet = null;
             PendingMatch pendingMatch = null;
-            List<MatchRecord> matches = new List<MatchRecord>();
+            List<ParsedMatchEntry> entries = new List<ParsedMatchEntry>();
 
-            int idx = 0;
-            int n = lines.Count;
             const string cmdPrefix = "[CommandLine]";
 
-            while (idx < n)
+            using (LookaheadLineReader reader = new LookaheadLineReader(filepath, Utf8Safe))
             {
-                string body = StripPrefix(lines[idx]);
-
-                if (expectCmdline)
+                string rawLine;
+                while ((rawLine = reader.ReadLine()) != null)
                 {
-                    expectCmdline = false;
-                    if (body.StartsWith(cmdPrefix, StringComparison.Ordinal))
-                    {
-                        launch.cmdline = body.Substring(cmdPrefix.Length).Trim();
-                        idx++;
-                        continue;
-                    }
-                }
+                    string body = StripPrefix(rawLine);
 
-                if (!isPwaLog && body.IndexOf("AuthStatus (steamid:", StringComparison.Ordinal) >= 0)
-                {
-                    Match mAuth = SteamAuthRe.Match(body);
-                    if (mAuth.Success)
+                    if (expectCmdline)
                     {
-                        currentSteamId = mAuth.Groups[1].Value;
-                        if (pendingMatch != null && string.IsNullOrEmpty(pendingMatch.steam_id))
+                        expectCmdline = false;
+                        if (body.StartsWith(cmdPrefix, StringComparison.Ordinal))
                         {
-                            pendingMatch.steam_id = currentSteamId;
+                            launch.cmdline = body.Substring(cmdPrefix.Length).Trim();
+                            continue;
                         }
                     }
-                }
 
-                if (body.IndexOf("ShutdownSource2Logging", StringComparison.Ordinal) >= 0)
-                {
-                    FlushPending(ref pendingMatch, filename, currentSteamId, matches);
-                    launch = new LaunchInfo();
-                    if (!isPwaLog) currentSteamId = "";
-                    currentMap = null;
-                    currentServerIp = null;
-                    pendingRemoteIp = null;
-                    pendingNet = null;
-                    idx++;
-                    continue;
-                }
-
-                if (body.IndexOf("[RenderSystem] Creating ", StringComparison.Ordinal) >= 0 &&
-                    body.IndexOf("graphics adapter", StringComparison.Ordinal) >= 0)
-                {
-                    Match mDev = RenderDevRe.Match(body);
-                    if (mDev.Success)
+                    if (!isPwaLog && body.IndexOf("AuthStatus (steamid:", StringComparison.Ordinal) >= 0)
                     {
-                        FlushPending(ref pendingMatch, filename, currentSteamId, matches);
+                        Match mAuth = SteamAuthRe.Match(body);
+                        if (mAuth.Success)
+                        {
+                            currentSteamId = mAuth.Groups[1].Value;
+                            if (pendingMatch != null && string.IsNullOrEmpty(pendingMatch.steam_id))
+                            {
+                                pendingMatch.steam_id = currentSteamId;
+                            }
+                        }
+                    }
+
+                    if (body.IndexOf("ShutdownSource2Logging", StringComparison.Ordinal) >= 0)
+                    {
+                        FlushPending(ref pendingMatch, filename, currentSteamId, entries);
                         launch = new LaunchInfo();
-                        launch.gpu_name = mDev.Groups[1].Value.Trim();
-                        launch.driver_ver = mDev.Groups[2].Value.Trim();
                         if (!isPwaLog) currentSteamId = "";
                         currentMap = null;
                         currentServerIp = null;
                         pendingRemoteIp = null;
                         pendingNet = null;
-                        idx++;
                         continue;
                     }
-                }
 
-                if (body.IndexOf("Successfully created dx11 swap chain", StringComparison.Ordinal) >= 0)
-                {
-                    Match mSc = SwapchainRe.Match(body);
-                    if (mSc.Success)
+                    if (body.IndexOf("[RenderSystem] Creating ", StringComparison.Ordinal) >= 0 &&
+                        body.IndexOf("graphics adapter", StringComparison.Ordinal) >= 0)
                     {
-                        launch.swapchain_mode = MultiSpaceRe.Replace(mSc.Groups[1].Value, " ").Trim();
-                        idx++;
-                        continue;
-                    }
-                }
-
-                if (body.IndexOf("pagefile free", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    Match mPf = PagefileRe.Match(body);
-                    if (mPf.Success)
-                    {
-                        launch.pagefile_free_mb = int.Parse(mPf.Groups[1].Value, Inv);
-                        idx++;
-                        continue;
-                    }
-                }
-
-                if (body.IndexOf("[CommandLine] command line arguments:", StringComparison.Ordinal) >= 0)
-                {
-                    expectCmdline = true;
-                    idx++;
-                    continue;
-                }
-
-                if (!launch.res_w.HasValue &&
-                    body.IndexOf("[RenderPipelineCsgo] RT ", StringComparison.Ordinal) >= 0 &&
-                    body.IndexOf("MSAA", StringComparison.Ordinal) >= 0)
-                {
-                    Match mRt = RtRe.Match(body);
-                    if (mRt.Success)
-                    {
-                        launch.res_w = int.Parse(mRt.Groups[1].Value, Inv);
-                        launch.res_h = int.Parse(mRt.Groups[2].Value, Inv);
-                        launch.msaa = mRt.Groups[3].Value;
-                        idx++;
-                        continue;
-                    }
-                }
-
-                if (body.IndexOf("Remote Connect (", StringComparison.Ordinal) >= 0)
-                {
-                    Match mRc = RemoteConnectRe.Match(body);
-                    if (mRc.Success)
-                    {
-                        FlushPending(ref pendingMatch, filename, currentSteamId, matches);
-                        pendingRemoteIp = mRc.Groups[1].Value;
-                        currentServerIp = mRc.Groups[1].Value;
-                        pendingNet = null;
-                        idx++;
-                        continue;
-                    }
-                }
-
-                if (body.IndexOf("[Client] Map: \"", StringComparison.Ordinal) >= 0)
-                {
-                    Match mMap = MapRe.Match(body);
-                    if (mMap.Success)
-                    {
-                        string mapVal = mMap.Groups[1].Value.Trim();
-                        if (mapVal.Length > 0 && mapVal != "<empty>")
+                        Match mDev = RenderDevRe.Match(body);
+                        if (mDev.Success)
                         {
-                            FlushPending(ref pendingMatch, filename, currentSteamId, matches);
-                            currentMap = mapVal;
-                            if (pendingRemoteIp != null)
-                            {
-                                currentServerIp = pendingRemoteIp;
-                                pendingRemoteIp = null;
-                            }
-                            else
-                            {
-                                currentServerIp = null;
-                            }
+                            FlushPending(ref pendingMatch, filename, currentSteamId, entries);
+                            launch = new LaunchInfo();
+                            launch.gpu_name = mDev.Groups[1].Value.Trim();
+                            launch.driver_ver = mDev.Groups[2].Value.Trim();
+                            if (!isPwaLog) currentSteamId = "";
+                            currentMap = null;
+                            currentServerIp = null;
+                            pendingRemoteIp = null;
                             pendingNet = null;
+                            continue;
                         }
-                        idx++;
+                    }
+
+                    if (body.IndexOf("Successfully created dx11 swap chain", StringComparison.Ordinal) >= 0)
+                    {
+                        Match mSc = SwapchainRe.Match(body);
+                        if (mSc.Success)
+                        {
+                            launch.swapchain_mode = MultiSpaceRe.Replace(mSc.Groups[1].Value, " ").Trim();
+                            continue;
+                        }
+                    }
+
+                    if (body.IndexOf("pagefile free", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        Match mPf = PagefileRe.Match(body);
+                        int pfMb;
+                        if (mPf.Success && TryParseInt(mPf.Groups[1].Value, out pfMb))
+                        {
+                            launch.pagefile_free_mb = pfMb;
+                            continue;
+                        }
+                    }
+
+                    if (body.IndexOf("[CommandLine] command line arguments:", StringComparison.Ordinal) >= 0)
+                    {
+                        expectCmdline = true;
                         continue;
                     }
-                }
 
-                if (body.IndexOf("[Networking] Summary of connection", StringComparison.Ordinal) >= 0)
-                {
-                    int nextIdx;
-                    NetInfo netData = ParseNetworkingBlock(lines, idx, out nextIdx);
-                    if (pendingMatch != null)
+                    if (!launch.res_w.HasValue &&
+                        body.IndexOf("[RenderPipelineCsgo] RT ", StringComparison.Ordinal) >= 0 &&
+                        body.IndexOf("MSAA", StringComparison.Ordinal) >= 0)
                     {
-                        string sid = !string.IsNullOrEmpty(pendingMatch.steam_id) ? pendingMatch.steam_id : currentSteamId;
-                        matches.Add(FinalizeMatch(filename, sid, pendingMatch.launch, pendingMatch.map_name, pendingMatch.server_ip, pendingMatch.vprof, netData));
-                        pendingMatch = null;
-                        pendingNet = null;
-                        currentServerIp = null;
-                    }
-                    else
-                    {
-                        pendingNet = netData;
-                    }
-                    idx = nextIdx;
-                    continue;
-                }
-
-                if (body.IndexOf("[VProf] Summary of ", StringComparison.Ordinal) >= 0)
-                {
-                    int nextIdx;
-                    VProfInfo vprof = ParseVProfBlock(lines, idx, baseDate, !isPwaLog, out nextIdx);
-                    if (vprof != null)
-                    {
-                        FlushPending(ref pendingMatch, filename, currentSteamId, matches);
-                        LaunchInfo snap = launch.Clone();
-                        if (pendingNet != null)
+                        Match mRt = RtRe.Match(body);
+                        int rw, rh;
+                        if (mRt.Success && TryParseInt(mRt.Groups[1].Value, out rw) && TryParseInt(mRt.Groups[2].Value, out rh))
                         {
-                            matches.Add(FinalizeMatch(filename, currentSteamId, snap, currentMap, currentServerIp, vprof, pendingNet));
+                            launch.res_w = rw;
+                            launch.res_h = rh;
+                            launch.msaa = mRt.Groups[3].Value;
+                            continue;
+                        }
+                    }
+
+                    if (body.IndexOf("Remote Connect (", StringComparison.Ordinal) >= 0)
+                    {
+                        Match mRc = RemoteConnectRe.Match(body);
+                        if (mRc.Success)
+                        {
+                            FlushPending(ref pendingMatch, filename, currentSteamId, entries);
+                            pendingRemoteIp = mRc.Groups[1].Value;
+                            currentServerIp = mRc.Groups[1].Value;
+                            pendingNet = null;
+                            continue;
+                        }
+                    }
+
+                    if (body.IndexOf("[Client] Map: \"", StringComparison.Ordinal) >= 0)
+                    {
+                        Match mMap = MapRe.Match(body);
+                        if (mMap.Success)
+                        {
+                            string mapVal = mMap.Groups[1].Value.Trim();
+                            if (mapVal.Length > 0 && mapVal != "<empty>")
+                            {
+                                FlushPending(ref pendingMatch, filename, currentSteamId, entries);
+                                currentMap = mapVal;
+                                if (pendingRemoteIp != null)
+                                {
+                                    currentServerIp = pendingRemoteIp;
+                                    pendingRemoteIp = null;
+                                }
+                                else
+                                {
+                                    currentServerIp = null;
+                                }
+                                pendingNet = null;
+                            }
+                            else if (mapVal == "<empty>")
+                            {
+                                FlushPending(ref pendingMatch, filename, currentSteamId, entries);
+                                currentMap = null;
+                                currentServerIp = null;
+                                pendingNet = null;
+                            }
+                            continue;
+                        }
+                    }
+
+                    if (body.IndexOf("[Networking] Summary of connection", StringComparison.Ordinal) >= 0)
+                    {
+                        NetInfo netData = ParseNetworkingBlock(reader, rawLine);
+                        if (pendingMatch != null)
+                        {
+                            string sid = !string.IsNullOrEmpty(pendingMatch.steam_id) ? pendingMatch.steam_id : currentSteamId;
+                            MatchRecord rec = FinalizeMatch(filename, sid, pendingMatch.launch, pendingMatch.map_name, pendingMatch.server_ip, pendingMatch.vprof, netData);
+                            AddParsedEntry(entries, rec, pendingMatch.vprof);
+                            pendingMatch = null;
                             pendingNet = null;
                             currentServerIp = null;
                         }
                         else
                         {
-                            pendingMatch = new PendingMatch
-                            {
-                                steam_id = currentSteamId,
-                                launch = snap,
-                                map_name = currentMap,
-                                server_ip = currentServerIp,
-                                vprof = vprof
-                            };
+                            pendingNet = netData;
                         }
+                        continue;
                     }
-                    idx = nextIdx;
-                    continue;
-                }
 
-                idx++;
+                    if (body.IndexOf("[VProf] Summary of ", StringComparison.Ordinal) >= 0)
+                    {
+                        VProfInfo vprof = ParseVProfBlock(reader, rawLine, baseDate, !isPwaLog);
+                        if (vprof != null)
+                        {
+                            FlushPending(ref pendingMatch, filename, currentSteamId, entries);
+                            LaunchInfo snap = launch.Clone();
+                            if (pendingNet != null)
+                            {
+                                MatchRecord rec = FinalizeMatch(filename, currentSteamId, snap, currentMap, currentServerIp, vprof, pendingNet);
+                                AddParsedEntry(entries, rec, vprof);
+                                pendingNet = null;
+                                currentServerIp = null;
+                            }
+                            else
+                            {
+                                pendingMatch = new PendingMatch
+                                {
+                                    steam_id = currentSteamId,
+                                    launch = snap,
+                                    map_name = currentMap,
+                                    server_ip = currentServerIp,
+                                    vprof = vprof
+                                };
+                            }
+                        }
+                        continue;
+                    }
+                }
             }
 
-            FlushPending(ref pendingMatch, filename, currentSteamId, matches);
+            FlushPending(ref pendingMatch, filename, currentSteamId, entries);
+
+            if (!isPwaLog)
+            {
+                ResolveMonotonicYears(entries, baseDate);
+            }
+
+            List<MatchRecord> matches = new List<MatchRecord>(entries.Count);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                matches.Add(entries[i].Record);
+            }
             return matches;
         }
     }
@@ -1931,15 +2211,23 @@ namespace PWAStats
     {
         private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
         private readonly string _statePath;
+        private readonly string _settingsPath;
         private readonly object _lock = new object();
         private PersistedState _state;
+        private Dictionary<string, string> _settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private bool _migratedOnLoad = false;
+        private bool _stateReadLocked = false;
         private readonly Dictionary<string, MatchRecord> _matchesByUid = new Dictionary<string, MatchRecord>(StringComparer.Ordinal);
         private readonly Dictionary<int, MatchRecord> _matchesById = new Dictionary<int, MatchRecord>();
+
+        public string LastSaveError { get; private set; }
+        public string SettingsPath { get { return _settingsPath; } }
 
         public StatsStore(string statePath)
         {
             _statePath = statePath;
+            string dir = Path.GetDirectoryName(statePath);
+            _settingsPath = string.IsNullOrEmpty(dir) ? "settings.json" : Path.Combine(dir, "settings.json");
             Load();
         }
 
@@ -1951,53 +2239,281 @@ namespace PWAStats
             return ser;
         }
 
+        public static bool AtomicWriteUtf8(string targetPath, string content, out string error)
+        {
+            error = null;
+            string tmpPath = targetPath + "." + Process.GetCurrentProcess().Id.ToString(Inv) + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                string dir = Path.GetDirectoryName(targetPath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+
+                byte[] bytes = new UTF8Encoding(false).GetBytes(content ?? "");
+                using (FileStream fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 8192, FileOptions.WriteThrough))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(true);
+                }
+
+                if (File.Exists(targetPath))
+                {
+                    string bakPath = targetPath + ".bak";
+                    try
+                    {
+                        File.Replace(tmpPath, targetPath, bakPath, true);
+                    }
+                    catch (Exception replaceEx)
+                    {
+                        if (replaceEx is IOException || replaceEx is PlatformNotSupportedException || replaceEx is UnauthorizedAccessException)
+                        {
+                            try
+                            {
+                                System.Threading.Thread.Sleep(50);
+                                File.Replace(tmpPath, targetPath, bakPath, true);
+                            }
+                            catch
+                            {
+                                try
+                                {
+                                    File.Copy(targetPath, bakPath, true);
+                                }
+                                catch
+                                {
+                                }
+                                File.Copy(tmpPath, targetPath, true);
+                                File.Delete(tmpPath);
+                            }
+                        }
+                        else
+                        {
+                            throw;
+                        }
+                    }
+                }
+                else
+                {
+                    File.Move(tmpPath, targetPath);
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                try
+                {
+                    if (File.Exists(tmpPath)) File.Delete(tmpPath);
+                }
+                catch
+                {
+                }
+                return false;
+            }
+        }
+
+        private static T TryDeserializeFile<T>(string path, out bool isIoLock) where T : class
+        {
+            isIoLock = false;
+            string json;
+            try
+            {
+                json = File.ReadAllText(path, Encoding.UTF8);
+            }
+            catch (IOException)
+            {
+                isIoLock = true;
+                return null;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                isIoLock = true;
+                return null;
+            }
+            return CreateSerializer().Deserialize<T>(json);
+        }
+
+        private static void QuarantineCorruptFile(string path)
+        {
+            try
+            {
+                string stamp = DateTime.Now.ToString("yyyyMMddHHmmss", Inv);
+                string corruptPath = path + ".corrupt." + stamp;
+                if (File.Exists(corruptPath))
+                {
+                    corruptPath = path + ".corrupt." + stamp + "." + Guid.NewGuid().ToString("N").Substring(0, 6);
+                }
+                File.Move(path, corruptPath);
+            }
+            catch
+            {
+                try
+                {
+                    string stamp = DateTime.Now.ToString("yyyyMMddHHmmss", Inv);
+                    File.Copy(path, path + ".corrupt." + stamp, true);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private void LoadSettingsLocked()
+        {
+            _settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (!File.Exists(_settingsPath)) return;
+
+            bool isIoLock;
+            try
+            {
+                Dictionary<string, string> loaded = TryDeserializeFile<Dictionary<string, string>>(_settingsPath, out isIoLock);
+                if (isIoLock) return;
+                if (loaded != null)
+                {
+                    _settings = new Dictionary<string, string>(loaded, StringComparer.OrdinalIgnoreCase);
+                    return;
+                }
+            }
+            catch
+            {
+                QuarantineCorruptFile(_settingsPath);
+            }
+
+            string bakPath = _settingsPath + ".bak";
+            if (File.Exists(bakPath))
+            {
+                try
+                {
+                    Dictionary<string, string> bakLoaded = TryDeserializeFile<Dictionary<string, string>>(bakPath, out isIoLock);
+                    if (!isIoLock && bakLoaded != null)
+                    {
+                        _settings = new Dictionary<string, string>(bakLoaded, StringComparer.OrdinalIgnoreCase);
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        private void NormalizeLoadedState()
+        {
+            if (_state == null) _state = new PersistedState();
+            if (_state.settings == null) _state.settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            else _state.settings = new Dictionary<string, string>(_state.settings, StringComparer.OrdinalIgnoreCase);
+            if (_state.milestones == null) _state.milestones = new List<Milestone>();
+            if (_state.files == null) _state.files = new Dictionary<string, CachedLogFile>(StringComparer.OrdinalIgnoreCase);
+            else _state.files = new Dictionary<string, CachedLogFile>(_state.files, StringComparer.OrdinalIgnoreCase);
+            if (_state.next_milestone_id <= 0) _state.next_milestone_id = 1;
+            if (_state.next_match_id <= 0) _state.next_match_id = 1;
+        }
+
         private void Load()
         {
             lock (_lock)
             {
                 _state = new PersistedState();
+                _stateReadLocked = false;
+                LoadSettingsLocked();
+
                 if (File.Exists(_statePath))
                 {
+                    bool isIoLock = false;
+                    bool loadedOk = false;
                     try
                     {
-                        string json = File.ReadAllText(_statePath, Encoding.UTF8);
-                        PersistedState loaded = CreateSerializer().Deserialize<PersistedState>(json);
-                        if (loaded != null)
+                        PersistedState loaded = TryDeserializeFile<PersistedState>(_statePath, out isIoLock);
+                        if (isIoLock)
+                        {
+                            _stateReadLocked = true;
+                            LastSaveError = "state.json 读取时被占用";
+                        }
+                        else if (loaded != null)
                         {
                             _state = loaded;
-                            if (_state.settings == null) _state.settings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                            else _state.settings = new Dictionary<string, string>(_state.settings, StringComparer.OrdinalIgnoreCase);
-                            if (_state.milestones == null) _state.milestones = new List<Milestone>();
-                            if (_state.files == null) _state.files = new Dictionary<string, CachedLogFile>(StringComparer.OrdinalIgnoreCase);
-                            else _state.files = new Dictionary<string, CachedLogFile>(_state.files, StringComparer.OrdinalIgnoreCase);
-                            if (_state.next_milestone_id <= 0) _state.next_milestone_id = 1;
-                            if (_state.next_match_id <= 0) _state.next_match_id = 1;
+                            loadedOk = true;
+                        }
+                        else
+                        {
+                            QuarantineCorruptFile(_statePath);
                         }
                     }
                     catch
                     {
-                        _state = new PersistedState();
+                        QuarantineCorruptFile(_statePath);
+                    }
+
+                    if (!loadedOk && !isIoLock)
+                    {
+                        string bakPath = _statePath + ".bak";
+                        if (File.Exists(bakPath))
+                        {
+                            bool bakLock;
+                            try
+                            {
+                                PersistedState bakLoaded = TryDeserializeFile<PersistedState>(bakPath, out bakLock);
+                                if (!bakLock && bakLoaded != null)
+                                {
+                                    _state = bakLoaded;
+                                    loadedOk = true;
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        }
+                        if (!loadedOk)
+                        {
+                            _state = new PersistedState();
+                        }
                     }
                 }
+
+                NormalizeLoadedState();
+
+                // Auto-migrate legacy settings from state.json into lightweight settings.json.
+                if (_state.settings.Count > 0)
+                {
+                    bool migratedAny = false;
+                    foreach (KeyValuePair<string, string> kv in _state.settings)
+                    {
+                        if (!_settings.ContainsKey(kv.Key))
+                        {
+                            _settings[kv.Key] = kv.Value;
+                            migratedAny = true;
+                        }
+                    }
+                    if (migratedAny)
+                    {
+                        SaveSettingsLocked();
+                    }
+                    _state.settings.Clear();
+                    _migratedOnLoad = true;
+                }
+
                 RebuildIndex();
             }
         }
 
-        private void SaveLocked()
+        private bool SaveSettingsLocked()
         {
-            try
+            string err;
+            string json = CreateSerializer().Serialize(_settings);
+            bool ok = AtomicWriteUtf8(_settingsPath, json, out err);
+            if (!ok) LastSaveError = err;
+            return ok;
+        }
+
+        private bool SaveLocked()
+        {
+            if (_stateReadLocked)
             {
-                string dir = Path.GetDirectoryName(_statePath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                string json = CreateSerializer().Serialize(_state);
-                string tmp = _statePath + ".tmp";
-                File.WriteAllText(tmp, json, new UTF8Encoding(false));
-                if (File.Exists(_statePath)) File.Delete(_statePath);
-                File.Move(tmp, _statePath);
+                LastSaveError = "state.json 读取时被占用，已阻止覆盖写入";
+                return false;
             }
-            catch
-            {
-            }
+            string err;
+            string json = CreateSerializer().Serialize(_state);
+            bool ok = AtomicWriteUtf8(_statePath, json, out err);
+            LastSaveError = ok ? null : err;
+            return ok;
         }
 
         private void RebuildIndex()
@@ -2033,6 +2549,25 @@ namespace PWAStats
                     if (m.anomalies == null) m.anomalies = new List<string>();
                     if (m.net_hist == null) m.net_hist = new Dictionary<string, Dictionary<string, double>>();
                     if (m.vprof_details == null) m.vprof_details = new List<VProfDetail>();
+                    if (string.IsNullOrEmpty(m.sdr_dc) && !string.IsNullOrEmpty(m.server_ip) && m.server_ip.StartsWith("SDR:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        m.sdr_dc = m.server_ip.Substring(4).Trim().ToLowerInvariant();
+                    }
+                    if (string.IsNullOrEmpty(m.source_tag))
+                    {
+                        if (!string.IsNullOrEmpty(m.server_ip) && m.server_ip.StartsWith("SDR:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            m.source_tag = "sdr";
+                        }
+                        else if (!string.IsNullOrEmpty(m.filename) && m.filename.StartsWith("pwa_", StringComparison.OrdinalIgnoreCase))
+                        {
+                            m.source_tag = "pwa";
+                        }
+                        else
+                        {
+                            m.source_tag = "console";
+                        }
+                    }
 
                     MatchRecord existing;
                     if (_matchesByUid.TryGetValue(m.match_uid, out existing))
@@ -2077,7 +2612,7 @@ namespace PWAStats
             lock (_lock)
             {
                 string val;
-                return _state.settings.TryGetValue(key, out val) ? val : defaultValue;
+                return _settings.TryGetValue(key, out val) ? val : defaultValue;
             }
         }
 
@@ -2085,14 +2620,25 @@ namespace PWAStats
         {
             lock (_lock)
             {
-                _state.settings[key] = value;
-                SaveLocked();
+                _settings[key] = value;
+                SaveSettingsLocked();
             }
         }
 
-        public void UpdateFileStatPreserveMatches(string path)
+        public bool TrySetSetting(string key, string value, out string error)
         {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            lock (_lock)
+            {
+                _settings[key] = value;
+                bool ok = SaveSettingsLocked();
+                error = ok ? null : LastSaveError;
+                return ok;
+            }
+        }
+
+        public bool UpdateFileStatPreserveMatches(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
             lock (_lock)
             {
                 try
@@ -2104,11 +2650,14 @@ namespace PWAStats
                         prev.file_size = fi.Length;
                         prev.mtime_utc_ticks = fi.LastWriteTimeUtc.Ticks;
                         prev.parsed_at = NowStr();
-                        SaveLocked();
+                        return SaveLocked();
                     }
+                    return true;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    LastSaveError = ex.Message;
+                    return false;
                 }
             }
         }
@@ -2127,6 +2676,7 @@ namespace PWAStats
 
             int filesTotal = paths.Count;
             int filesParsed = 0;
+            int filesFailed = 0;
             int matchesAdded = 0;
             bool changed = _migratedOnLoad;
             _migratedOnLoad = false;
@@ -2150,6 +2700,7 @@ namespace PWAStats
                     }
                     catch
                     {
+                        filesFailed++;
                         continue;
                     }
 
@@ -2168,6 +2719,7 @@ namespace PWAStats
                     }
                     catch
                     {
+                        filesFailed++;
                         continue;
                     }
 
@@ -2241,17 +2793,18 @@ namespace PWAStats
                 }
 
                 string prevLogDir;
-                if (!_state.settings.TryGetValue("log_dir", out prevLogDir) ||
+                if (!_settings.TryGetValue("log_dir", out prevLogDir) ||
                     !string.Equals(prevLogDir, logDir, StringComparison.OrdinalIgnoreCase))
                 {
-                    _state.settings["log_dir"] = logDir;
-                    changed = true;
+                    _settings["log_dir"] = logDir;
+                    SaveSettingsLocked();
                 }
 
+                bool saveOk = !_stateReadLocked;
                 if (changed)
                 {
                     RebuildIndex();
-                    SaveLocked();
+                    saveOk = SaveLocked();
                 }
 
                 sw.Stop();
@@ -2259,8 +2812,10 @@ namespace PWAStats
                 {
                     files_total = filesTotal,
                     files_parsed = filesParsed,
+                    files_failed = filesFailed,
                     matches_added = matchesAdded,
                     matches_total = _matchesByUid.Count,
+                    save_ok = saveOk,
                     elapsed_ms = (int)sw.ElapsedMilliseconds
                 };
             }
@@ -2296,7 +2851,7 @@ namespace PWAStats
                 mapList.Sort(StringComparer.Ordinal);
 
                 string logDir;
-                _state.settings.TryGetValue("log_dir", out logDir);
+                _settings.TryGetValue("log_dir", out logDir);
 
                 return new StoreMeta
                 {
@@ -2424,8 +2979,16 @@ namespace PWAStats
                     if (!string.IsNullOrEmpty(steamId) && m.steam_id != steamId) continue;
                     if (cutoff != null && string.Compare(m.ended_at ?? "", cutoff, StringComparison.Ordinal) < 0) continue;
 
-                    int colon = m.server_ip.IndexOf(':');
-                    string host = colon >= 0 ? m.server_ip.Substring(0, colon) : m.server_ip;
+                    string host;
+                    if (m.server_ip.StartsWith("SDR:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        host = m.server_ip;
+                    }
+                    else
+                    {
+                        int colon = m.server_ip.IndexOf(':');
+                        host = colon >= 0 ? m.server_ip.Substring(0, colon) : m.server_ip;
+                    }
                     List<MatchRecord> list;
                     if (!groups.TryGetValue(host, out list))
                     {
@@ -2447,10 +3010,15 @@ namespace PWAStats
                     List<double> jit = new List<double>();
                     List<double> qual = new List<double>();
                     string lastPlayed = null;
+                    string sdrDc = "";
 
                     for (int i = 0; i < list.Count; i++)
                     {
                         MatchRecord m = list[i];
+                        if (string.IsNullOrEmpty(sdrDc) && !string.IsNullOrEmpty(m.sdr_dc))
+                        {
+                            sdrDc = m.sdr_dc.Trim().ToLowerInvariant();
+                        }
                         if (m.ping_p50.HasValue) p50.Add(m.ping_p50.Value);
                         if (m.ping_p95.HasValue) p95.Add(m.ping_p95.Value);
                         if (m.dl_drop_pct.HasValue) dlDrop.Add(m.dl_drop_pct.Value);
@@ -2465,9 +3033,16 @@ namespace PWAStats
                         }
                     }
 
+                    if (string.IsNullOrEmpty(sdrDc) && kv.Key.StartsWith("SDR:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sdrDc = kv.Key.Substring(4).Trim().ToLowerInvariant();
+                    }
+
                     rows.Add(new ServerStatRow
                     {
                         server_ip = kv.Key,
+                        sdr_dc = sdrDc,
+                        region_label = MatchPresentation.SdrRegionLabel(sdrDc),
                         matches = list.Count,
                         avg_ping_p50 = AvgDouble(p50, 1),
                         avg_ping_p95 = AvgDouble(p95, 1),
@@ -2666,6 +3241,21 @@ namespace PWAStats
             }
         }
 
+        public Milestone UpdateMilestone(int id, string eventDate, string title, string category, string note)
+        {
+            lock (_lock)
+            {
+                Milestone ms = _state.milestones.FirstOrDefault(x => x.id == id);
+                if (ms == null) return null;
+                ms.event_date = (eventDate ?? "").Trim();
+                ms.title = (title ?? "").Trim();
+                ms.category = (category ?? "").Trim();
+                ms.note = (note ?? "").Trim();
+                SaveLocked();
+                return ms;
+            }
+        }
+
         public bool DeleteMilestone(int id)
         {
             lock (_lock)
@@ -2719,10 +3309,30 @@ namespace PWAStats
             if (!string.IsNullOrEmpty(cpu_short))
             {
                 string c = cpu_short;
-                if (c.StartsWith("AMD ", StringComparison.OrdinalIgnoreCase)) c = c.Substring(4).Trim();
-                else if (c.StartsWith("Intel(R) Core(TM) ", StringComparison.OrdinalIgnoreCase)) c = c.Substring(18).Trim();
-                else if (c.StartsWith("Intel Core ", StringComparison.OrdinalIgnoreCase)) c = c.Substring(11).Trim();
-                else if (c.StartsWith("Intel ", StringComparison.OrdinalIgnoreCase)) c = c.Substring(6).Trim();
+                if (c.StartsWith("AMD ", StringComparison.OrdinalIgnoreCase))
+                {
+                    c = c.Substring(4).Trim();
+                }
+                else
+                {
+                    Match mGen = Regex.Match(c, @"^\d+(?:st|nd|rd|th)\s+Gen\s+Intel\(R\)\s+Core\(TM\)\s+(.*)$", RegexOptions.IgnoreCase);
+                    if (mGen.Success)
+                    {
+                        c = "Intel Core " + mGen.Groups[1].Value.Trim();
+                    }
+                    else if (c.StartsWith("Intel(R) Core(TM) ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        c = "Intel Core " + c.Substring(18).Trim();
+                    }
+                    else if (c.StartsWith("Intel Core ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        c = "Intel Core " + c.Substring(11).Trim();
+                    }
+                    else if (c.StartsWith("Intel ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        c = c.Trim();
+                    }
+                }
                 if (!string.IsNullOrEmpty(c)) parts.Add(c);
             }
             if (!string.IsNullOrEmpty(ram_short)) parts.Add(ram_short);
@@ -2769,6 +3379,24 @@ namespace PWAStats
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint GetSystemFirmwareTable(uint firmwareTableProviderSignature, uint firmwareTableID, IntPtr pFirmwareTableBuffer, uint bufferSize);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct MEMORYSTATUSEX
+        {
+            public uint dwLength;
+            public uint dwMemoryLoad;
+            public ulong ullTotalPhys;
+            public ulong ullAvailPhys;
+            public ulong ullTotalPageFile;
+            public ulong ullAvailPageFile;
+            public ulong ullTotalVirtual;
+            public ulong ullAvailVirtual;
+            public ulong ullAvailExtendedVirtual;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct DISPLAY_DEVICE
@@ -3015,16 +3643,46 @@ namespace PWAStats
             return (strings[index1Based - 1] ?? "").Trim();
         }
 
-        private static string MapMemoryType(byte code)
+        public static string MapMemoryType(byte code)
         {
             switch (code)
             {
                 case 0x18: return "DDR3";
                 case 0x1A: return "DDR4";
+                case 0x1D: return "LPDDR3";
                 case 0x1E: return "LPDDR4";
                 case 0x22: return "DDR5";
                 case 0x23: return "LPDDR5";
+                case 0x24: return "LPDDR5X";
                 default: return "";
+            }
+        }
+
+        public static uint SanitizeSmbiosSpeed(uint raw)
+        {
+            if (raw == 0 || raw == 0xFFFF || raw == 0xFFFFFFFF) return 0;
+            return raw;
+        }
+
+        private static void ReadMemoryGlobalFallback(HardwareInfo hw)
+        {
+            try
+            {
+                MEMORYSTATUSEX ms = new MEMORYSTATUSEX();
+                ms.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
+                if (GlobalMemoryStatusEx(ref ms) && ms.ullTotalPhys > 0)
+                {
+                    int totalGb = (int)Math.Round(ms.ullTotalPhys / (1024.0 * 1024.0 * 1024.0), 0, MidpointRounding.AwayFromZero);
+                    if (totalGb > 0)
+                    {
+                        hw.ram_total_gb = totalGb;
+                        hw.ram_full = totalGb.ToString(Inv) + " GB";
+                        hw.ram_short = totalGb.ToString(Inv) + "GB";
+                    }
+                }
+            }
+            catch
+            {
             }
         }
 
@@ -3124,18 +3782,19 @@ namespace PWAStats
                                     memType = MapMemoryType(buf[pos + 0x12]);
                                 }
 
-                                uint rated = BitConverter.ToUInt16(buf, pos + 0x15);
-                                if (rated == 0xFFFF && len >= 0x58)
+                                uint rated = SanitizeSmbiosSpeed(BitConverter.ToUInt16(buf, pos + 0x15));
+                                if (rated == 0 && BitConverter.ToUInt16(buf, pos + 0x15) == 0xFFFF && len >= 0x58)
                                 {
-                                    rated = BitConverter.ToUInt32(buf, pos + 0x54);
+                                    rated = SanitizeSmbiosSpeed(BitConverter.ToUInt32(buf, pos + 0x54));
                                 }
                                 uint cfg = 0;
                                 if (len >= 0x22)
                                 {
-                                    cfg = BitConverter.ToUInt16(buf, pos + 0x20);
-                                    if (cfg == 0xFFFF && len >= 0x5C)
+                                    ushort cfg16 = BitConverter.ToUInt16(buf, pos + 0x20);
+                                    cfg = SanitizeSmbiosSpeed(cfg16);
+                                    if (cfg == 0 && cfg16 == 0xFFFF && len >= 0x5C)
                                     {
-                                        cfg = BitConverter.ToUInt32(buf, pos + 0x58);
+                                        cfg = SanitizeSmbiosSpeed(BitConverter.ToUInt32(buf, pos + 0x58));
                                     }
                                 }
                                 uint curSpeed = cfg > 0 ? cfg : rated;
@@ -3199,6 +3858,11 @@ namespace PWAStats
             {
                 if (ptr != IntPtr.Zero) Marshal.FreeHGlobal(ptr);
             }
+
+            if (hw.ram_total_gb <= 0)
+            {
+                ReadMemoryGlobalFallback(hw);
+            }
         }
 
         private static string ParseMonitorNameFromEdid(byte[] edid)
@@ -3258,6 +3922,28 @@ namespace PWAStats
             return "";
         }
 
+        private static bool IsVirtualGpuName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return true;
+            return name.IndexOf("GameViewer", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Microsoft Basic", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Microsoft Remote", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Parsec", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("IDD", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static bool IsDiscreteGpuName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            return name.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("GeForce", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("RTX", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("GTX", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Radeon RX", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Intel Arc", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private static void ReadPrimaryMonitorAndGpu(HardwareInfo hw)
         {
             try
@@ -3265,7 +3951,10 @@ namespace PWAStats
                 string primaryAdapter = null;
                 string primaryGpu = "";
                 string firstAttached = null;
-                string firstAttachedGpu = "";
+                string chosenDiscrete = "";
+                string chosenPhysical = "";
+                bool chosenDiscreteIsPrimary = false;
+                bool chosenPhysicalIsPrimary = false;
                 int devSize = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
 
                 for (uint i = 0; i < 32; i++)
@@ -3273,21 +3962,47 @@ namespace PWAStats
                     DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
                     dd.cb = devSize;
                     if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
-                    if ((dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0)
+                    bool isAttached = (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0;
+                    if (!isAttached) continue;
+
+                    bool isPrimary = (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0;
+                    string gName = (dd.DeviceString ?? "").Trim();
+
+                    if (isPrimary)
                     {
                         primaryAdapter = dd.DeviceName;
-                        primaryGpu = (dd.DeviceString ?? "").Trim();
-                        break;
+                        primaryGpu = gName;
                     }
-                    if (firstAttached == null && (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0)
+                    if (firstAttached == null)
                     {
                         firstAttached = dd.DeviceName;
-                        firstAttachedGpu = (dd.DeviceString ?? "").Trim();
+                    }
+
+                    if (!IsVirtualGpuName(gName))
+                    {
+                        if (IsDiscreteGpuName(gName))
+                        {
+                            if (string.IsNullOrEmpty(chosenDiscrete) || (isPrimary && !chosenDiscreteIsPrimary))
+                            {
+                                chosenDiscrete = gName;
+                                chosenDiscreteIsPrimary = isPrimary;
+                            }
+                        }
+                        if (string.IsNullOrEmpty(chosenPhysical) || (isPrimary && !chosenPhysicalIsPrimary))
+                        {
+                            chosenPhysical = gName;
+                            chosenPhysicalIsPrimary = isPrimary;
+                        }
                     }
                 }
                 if (string.IsNullOrEmpty(primaryAdapter)) primaryAdapter = firstAttached;
-                string gpuClean = !string.IsNullOrEmpty(primaryGpu) ? primaryGpu : firstAttachedGpu;
-                hw.gpu_name = gpuClean ?? "";
+
+                string gpuClean = "";
+                if (!string.IsNullOrEmpty(chosenDiscrete)) gpuClean = chosenDiscrete;
+                else if (!string.IsNullOrEmpty(chosenPhysical)) gpuClean = chosenPhysical;
+                else if (!string.IsNullOrEmpty(primaryGpu) && !IsVirtualGpuName(primaryGpu)) gpuClean = primaryGpu;
+
+                hw.gpu_name = gpuClean;
                 hw.gpu_short = hw.gpu_name;
 
                 DEVMODE dm = new DEVMODE();
@@ -3313,6 +4028,7 @@ namespace PWAStats
                         DISPLAY_DEVICE mon = new DISPLAY_DEVICE();
                         mon.cb = devSize;
                         if (!EnumDisplayDevices(primaryAdapter, j, ref mon, 0)) break;
+                        if ((mon.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) == 0) continue;
                         string devId = mon.DeviceID ?? "";
                         if (!string.IsNullOrEmpty(devId))
                         {
@@ -3378,11 +4094,16 @@ namespace PWAStats
         public HardwareChange PendingHardwareChange;
 
         public AppCore(string statePath)
+            : this(statePath, false)
+        {
+        }
+
+        public AppCore(string statePath, bool deferInitialSync)
         {
             Store = new StatsStore(statePath);
             Hardware = SystemHardwareReader.ReadOnce();
             InitHardwareFingerprint();
-            InitLogDir();
+            InitLogDir(deferInitialSync);
         }
 
         private void InitHardwareFingerprint()
@@ -3514,7 +4235,7 @@ namespace PWAStats
             }
         }
 
-        private void InitLogDir()
+        private void InitLogDir(bool deferInitialSync)
         {
             string saved = Store.GetSetting("log_dir", null);
             string savedSource = Store.GetSetting("log_source", "saved");
@@ -3525,7 +4246,7 @@ namespace PWAStats
                 {
                     LogDir = v.path;
                     LogSource = string.IsNullOrEmpty(savedSource) ? "saved" : savedSource;
-                    Sync(false);
+                    if (!deferInitialSync) Sync(false);
                     return;
                 }
             }
@@ -3537,7 +4258,7 @@ namespace PWAStats
                 LogSource = string.IsNullOrEmpty(found.source) ? "auto" : found.source;
                 Store.SetSetting("log_dir", LogDir);
                 Store.SetSetting("log_source", LogSource);
-                Sync(false);
+                if (!deferInitialSync) Sync(false);
             }
         }
 
@@ -3550,7 +4271,12 @@ namespace PWAStats
                     LastSync = new SyncSummary();
                     return LastSync;
                 }
-                LastSync = Store.SyncLogDir(LogDir, force);
+                bool needMigrate = !string.Equals(Store.GetSetting("schema_version", ""), "2", StringComparison.Ordinal);
+                LastSync = Store.SyncLogDir(LogDir, force || needMigrate);
+                if (needMigrate && LastSync.save_ok && LastSync.files_failed == 0)
+                {
+                    Store.SetSetting("schema_version", "2");
+                }
                 return LastSync;
             }
         }
@@ -3638,18 +4364,24 @@ namespace PWAStats
                 }
 
                 // Archive all matches safely into state.json before truncating.
-                LastSync = Store.SyncLogDir(LogDir, false);
+                Sync(false);
+                if (LastSync.files_failed > 0 || !LastSync.save_ok)
+                {
+                    error = "归档同步未完成，已取消清空以防丢失记录";
+                    return false;
+                }
 
                 try
                 {
-                    using (FileStream fs = new FileStream(consolePath, FileMode.Truncate, FileAccess.Write, FileShare.ReadWrite))
+                    using (FileStream fs = new FileStream(consolePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                     {
                         fs.SetLength(0);
+                        fs.Flush(true);
                     }
                 }
                 catch (IOException)
                 {
-                    error = "console.log 正被 CS2 占用，请先退出游戏后再清理。";
+                    error = "CS2 正在运行并占用 console.log，请先关闭游戏再清空";
                     return false;
                 }
                 catch (UnauthorizedAccessException)
@@ -3738,6 +4470,41 @@ namespace PWAStats
             "FileSystem"
         };
 
+        private static readonly Dictionary<string, string> SdrRegionMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "tgd", "广州" },
+            { "can", "广州" },
+            { "pwg", "广州" },
+            { "sha", "上海" },
+            { "pws", "上海" },
+            { "tsn", "天津" },
+            { "pwj", "天津" },
+            { "pww", "武汉" },
+            { "pwz", "浙江" },
+            { "pwu", "华北" },
+            { "hkg", "香港" },
+            { "sgp", "新加坡" },
+            { "tyo", "东京" },
+            { "sel", "首尔" },
+            { "fra", "法兰克福" },
+            { "sto", "斯德哥尔摩" },
+            { "vie", "维也纳" },
+            { "iad", "弗吉尼亚" },
+            { "lax", "洛杉矶" }
+        };
+
+        public static string SdrRegionLabel(string dc)
+        {
+            if (string.IsNullOrEmpty(dc)) return "";
+            string key = dc.Trim();
+            if (key.StartsWith("SDR:", StringComparison.OrdinalIgnoreCase))
+            {
+                key = key.Substring(4).Trim();
+            }
+            string lbl;
+            return SdrRegionMap.TryGetValue(key, out lbl) ? lbl : "";
+        }
+
         public static string MapZh(string code)
         {
             if (string.IsNullOrEmpty(code)) return "未知地图";
@@ -3750,6 +4517,66 @@ namespace PWAStats
             if (string.IsNullOrEmpty(mode)) return "";
             string lbl;
             return ModeLabels.TryGetValue(mode, out lbl) ? lbl : mode;
+        }
+
+        public static string FormatModeWithSource(MatchRecord m)
+        {
+            if (m == null) return "";
+            if (string.Equals(m.mode_tag, "offline", StringComparison.OrdinalIgnoreCase)) return "离线";
+            bool isShort = string.Equals(m.mode_tag, "short_online", StringComparison.OrdinalIgnoreCase);
+            string src = (m.source_tag ?? "").Trim().ToLowerInvariant();
+            if (src == "sdr") return isShort ? "官匹短局" : "官匹长局";
+            if (src == "pwa") return isShort ? "完美短局" : "完美长局";
+            if (src == "console") return isShort ? "通用短局" : "通用长局";
+            return ModeLabel(m.mode_tag);
+        }
+
+        public static string BuildShortTextSummary(MatchRecord m, HardwareInfo hw)
+        {
+            if (m == null) return "";
+            List<string> headParts = new List<string>();
+            headParts.Add(MapZh(m.map_name));
+            if (!string.IsNullOrEmpty(m.ended_at))
+            {
+                headParts.Add(FmtShortTime(m.ended_at));
+            }
+            headParts.Add(FmtDur(m.valid_sec));
+            string modeTxt = FormatModeWithSource(m);
+            if (!string.IsNullOrEmpty(modeTxt)) headParts.Add(modeTxt);
+
+            string fpsLine = string.Format(Inv, "帧数：平均 {0} / 1% Low {1} / 每秒低帧 {2}",
+                FmtNum(m.avg_fps, 0), FmtNum(m.p1_fps, 0), FmtNum(m.p01_fps_est, 0));
+            if (m.p1_fps > 0 && m.p01_fps_est.HasValue)
+            {
+                int gap = (int)Math.Round(m.p1_fps - m.p01_fps_est.Value, 0, MidpointRounding.AwayFromZero);
+                fpsLine += gap > 0
+                    ? ("（落差 -" + gap.ToString(Inv) + "）")
+                    : ("（+" + Math.Abs(gap).ToString(Inv) + "）");
+            }
+
+            StatusInfo st = GetShortStatus(m);
+            string netLine;
+            if (m.ping_p50.HasValue)
+            {
+                netLine = string.Format(Inv, "网络：延迟 {0} ms / 下载丢包 {1}% / 上传丢包 {2}% · 状态：{3}",
+                    m.ping_p50.Value, FmtNum(m.dl_drop_pct, 2), FmtNum(m.ul_drop_pct, 2), st.Text);
+            }
+            else
+            {
+                netLine = (string.Equals(m.mode_tag, "offline", StringComparison.OrdinalIgnoreCase) ? "网络：离线" : "网络：无记录")
+                    + " · 状态：" + st.Text;
+            }
+
+            List<string> lines = new List<string>();
+            lines.Add(string.Join(" · ", headParts.ToArray()));
+            lines.Add(fpsLine);
+            lines.Add(netLine);
+            if (hw != null && IsRecentMatch(m))
+            {
+                string sig = hw.BuildSignatureLine();
+                if (!string.IsNullOrEmpty(sig)) lines.Add("主机：" + sig);
+            }
+            return string.Join("\r\n", lines.ToArray());
         }
 
         public static string SourceLabel(string source)
@@ -4036,7 +4863,7 @@ namespace PWAStats
             lines.Add(string.Format(Inv, "- 1% Low (P1 FPS)：{0}（P99 帧时间 {1} ms）", FmtNum(m.p1_fps, 1), FmtNum(m.frame_p99_ms, 2)));
             lines.Add(string.Format(Inv, "- 每秒低帧（1000 / FrameTotal 1s max P50，非全局 0.1% Low）：{0}（{1} ms{2}）",
                 FmtNum(m.p01_fps_est, 1), FmtNum(m.frame_1s50_ms, 2), gapDesc));
-            lines.Add(string.Format(Inv, "- 极端尖峰（1000 / FrameTotal 1s max P95）：{0}（{1} ms）",
+            lines.Add(string.Format(Inv, "- 最差 5% 秒尖峰（1000 / FrameTotal 1s max P95）：{0}（{1} ms）",
                 FmtNum(m.spike_p95_fps, 1), FmtNum(m.frame_1s95_ms, 2)));
             lines.Add("");
             lines.Add("## VProf 子系统耗时拆解 (ms)");
@@ -4062,16 +4889,18 @@ namespace PWAStats
 
         private static FontFamily ResolveCardFontFamily()
         {
-            string[] preferred = new string[] { "Segoe UI Variable Text", "Microsoft YaHei UI", "Segoe UI", "Microsoft YaHei" };
-            InstalledFontCollection fc = new InstalledFontCollection();
-            FontFamily[] families = fc.Families;
-            for (int p = 0; p < preferred.Length; p++)
+            string[] preferred = new string[] { "Microsoft YaHei", "Microsoft YaHei UI", "Segoe UI" };
+            using (InstalledFontCollection fc = new InstalledFontCollection())
             {
-                for (int i = 0; i < families.Length; i++)
+                FontFamily[] families = fc.Families;
+                for (int p = 0; p < preferred.Length; p++)
                 {
-                    if (string.Equals(families[i].Name, preferred[p], StringComparison.OrdinalIgnoreCase))
+                    for (int i = 0; i < families.Length; i++)
                     {
-                        return new FontFamily(preferred[p]);
+                        if (string.Equals(families[i].Name, preferred[p], StringComparison.OrdinalIgnoreCase))
+                        {
+                            return new FontFamily(preferred[p]);
+                        }
                     }
                 }
             }

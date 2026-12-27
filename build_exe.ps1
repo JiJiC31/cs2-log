@@ -9,8 +9,9 @@ try {
         throw "Compiler not found: $csc"
     }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    & $csc /target:winexe /optimize+ /nologo /codepage:65001 /out:PWAStats.exe `
+    & $csc /target:winexe /platform:x64 /optimize+ /nologo /codepage:65001 /out:PWAStats.exe `
         "/win32icon:native\app.ico" `
+        "/win32manifest:native\app.manifest" `
         "/resource:native\app.ico,app.ico" `
         "/r:$(Join-Path $wpf 'PresentationCore.dll')" `
         "/r:$(Join-Path $wpf 'PresentationFramework.dll')" `
@@ -19,6 +20,7 @@ try {
         /r:System.Drawing.dll `
         /r:System.Windows.Forms.dll `
         /r:System.Web.Extensions.dll `
+        native\AssemblyInfo.cs `
         native\Core.cs `
         native\NativeUi.cs
     $sw.Stop()

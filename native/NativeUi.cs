@@ -7,6 +7,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -1391,6 +1392,10 @@ namespace PWAStats
     internal class MainWindow : Window
     {
         private readonly AppCore _core;
+        private readonly bool _enableAsyncSync;
+        private bool _isSyncing;
+        private DateTime _lastAutoSyncUtc = DateTime.MinValue;
+        private bool _trModeDefaultApplied;
         private string _steamId = "";
         private string _activeTab = "report";
         private int? _latestMatchId;
@@ -1470,6 +1475,7 @@ namespace PWAStats
         private StackPanel _chartTooltipContent;
         private Grid _chartWrap;
         private ComboBox _abMilestoneSelect;
+        private ComboBox _abWindowSelect;
         private StackPanel _abContent;
         private StackPanel _milestoneList;
         private StackPanel _serverRows;
@@ -1481,19 +1487,31 @@ namespace PWAStats
         private CheckBox _mHideNoise;
         private CheckBox _mAnomalyOnly;
         private TextBlock _mCount;
+        private StackPanel _matchesHeaderHost;
         private StackPanel _matchesRows;
         private bool _suppressMatchEvents;
+        private string _matchSortField = "ended_at";
+        private bool _matchSortDesc = true;
+        private int _matchesDisplayLimit = 250;
+        private List<MatchRecord> _allMatchesCache = new List<MatchRecord>();
 
         private bool _suppressAccountEvents;
 
         public MainWindow(AppCore core)
+            : this(core, false)
+        {
+        }
+
+        public MainWindow(AppCore core, bool enableAsyncSync)
         {
             _core = core;
+            _enableAsyncSync = enableAsyncSync;
             Title = "PWA Stats";
-            Width = 1200;
-            Height = 820;
-            MinWidth = 900;
-            MinHeight = 640;
+            Rect wa = SystemParameters.WorkArea;
+            Width = Math.Min(1200, Math.Max(760, wa.Width - 24));
+            Height = Math.Min(820, Math.Max(560, wa.Height - 24));
+            MinWidth = Math.Min(900, Math.Max(720, wa.Width - 24));
+            MinHeight = Math.Min(640, Math.Max(520, wa.Height - 24));
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Theme.Bind(this, Control.BackgroundProperty, "BgBrush");
             Theme.Bind(this, Control.ForegroundProperty, "TextBrush");
@@ -1518,6 +1536,26 @@ namespace PWAStats
             BuildLayout();
             UpdateThemeButtonVisual();
             LoadStatusAndData();
+
+            if (_enableAsyncSync)
+            {
+                bool initialEmpty = (_core.Store.GetMeta().total_matches == 0);
+                bool initialSyncQueued = false;
+                Loaded += delegate(object s, RoutedEventArgs e)
+                {
+                    if (!initialSyncQueued)
+                    {
+                        initialSyncQueued = true;
+                        StartBackgroundSync(false, true, initialEmpty, null);
+                    }
+                };
+                Activated += delegate(object s, EventArgs e)
+                {
+                    if (!initialSyncQueued || _isSyncing) return;
+                    if ((DateTime.UtcNow - _lastAutoSyncUtc).TotalSeconds < 15.0) return;
+                    StartBackgroundSync(false, true, false, null);
+                };
+            }
         }
 
         private void BuildLayout()
@@ -1681,16 +1719,7 @@ namespace PWAStats
             _btnRefresh.Content = MakeIconLabel("M 13.5 8 A 5.5 5.5 0 1 1 11.9 4.1 M 13.5 2.5 L 13.5 5.3 L 10.7 5.3", "刷新");
             _btnRefresh.Click += delegate(object s, RoutedEventArgs e)
             {
-                try
-                {
-                    SyncSummary sync = _core.Sync(false);
-                    LoadStatusAndData();
-                    ShowToast(sync.matches_added > 0 ? ("已导入 " + sync.matches_added.ToString(CultureInfo.InvariantCulture) + " 局新数据") : "已是最新");
-                }
-                catch (Exception ex)
-                {
-                    ShowToast("刷新失败: " + ex.Message);
-                }
+                StartBackgroundSync(false, false, false, null);
             };
             actions.Children.Add(_btnRefresh);
 
@@ -2053,7 +2082,7 @@ namespace PWAStats
             root.Children.Add(BuildGuideStepRow(
                 "2",
                 "官匹 / 国际服 / FACEIT / 5E 玩家",
-                "复制下方参数，在 Steam 右键 Counter-Strike 2 → 属性 → 通用 → 启动选项 粘贴（本工具仅读取检测配置，不会修改你的 Steam 文件）：",
+                "复制下方参数，在 Steam 右键 Counter-Strike 2 → 属性 → 通用 → 启动选项 粘贴（本工具仅读取检测配置，不会修改你的 Steam 文件）。如已有启动项请在末尾加空格追加，切勿覆盖原有参数；修改后需重启 CS2 生效。",
                 copyRow));
 
             // Step 3
@@ -2354,6 +2383,14 @@ namespace PWAStats
             };
             proBar.Children.Add(btnTogglePro);
 
+            Button btnCopySummary = new Button();
+            btnCopySummary.Style = Theme.GetStyle("GhostBtn");
+            btnCopySummary.Margin = new Thickness(0, 0, 10, 0);
+            btnCopySummary.ToolTip = "复制简洁的 3–4 行纯文本战报，方便发群或留档";
+            btnCopySummary.Content = MakeIconLabel("M 4 3 L 12 3 L 12 13 L 4 13 Z M 6 6.2 L 10 6.2 M 6 8.8 L 10 8.8 M 6 11.2 L 8.5 11.2", "复制文字战报");
+            btnCopySummary.Click += delegate(object s, RoutedEventArgs e) { CopyShortTextSummary(); };
+            proBar.Children.Add(btnCopySummary);
+
             Button btnCopyAi = new Button();
             btnCopyAi.Style = Theme.GetStyle("GhostBtn");
             btnCopyAi.ToolTip = "复制本局完整性能与网络数据，直接粘贴给任意 AI 工具做排障分析";
@@ -2381,7 +2418,7 @@ namespace PWAStats
 
             // Left column: VProf bars
             StackPanel leftCol = new StackPanel();
-            Grid vprofHead = new Grid { Margin = new Thickness(0, 0, 0, 14) };
+            Grid vprofHead = new Grid { Margin = new Thickness(0, 0, 0, 4) };
             vprofHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             vprofHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             vprofHead.Children.Add(Theme.MakeBoundText("帧耗时拆解", 18, "TextBrush", FontWeights.Bold));
@@ -2396,7 +2433,7 @@ namespace PWAStats
             Theme.Bind(segWrap, Border.BorderBrushProperty, "BorderBrush");
             StackPanel segRow = new StackPanel { Orientation = Orientation.Horizontal };
             _segMax1s50 = MakeSegBtn("每秒最慢帧", "max1s_p50_ms");
-            _segMax1s95 = MakeSegBtn("极端尖峰", "max1s_p95_ms");
+            _segMax1s95 = MakeSegBtn("最差 5% 秒", "max1s_p95_ms");
             _segAvg = MakeSegBtn("平均耗时", "avg_ms");
             _segMax1s50.Tag = "Active";
             segRow.Children.Add(_segMax1s50);
@@ -2406,6 +2443,11 @@ namespace PWAStats
             Grid.SetColumn(segWrap, 1);
             vprofHead.Children.Add(segWrap);
             leftCol.Children.Add(vprofHead);
+
+            TextBlock vprofNote = Theme.MakeBoundText("各子项独立采样且存在多线程并行，数值不累加等于总耗时", 12, "TextMutedBrush", FontWeights.Normal);
+            vprofNote.Margin = new Thickness(0, 0, 0, 12);
+            vprofNote.TextWrapping = TextWrapping.Wrap;
+            leftCol.Children.Add(vprofNote);
 
             _vprofBarsPanel = new StackPanel();
             leftCol.Children.Add(_vprofBarsPanel);
@@ -2655,13 +2697,28 @@ namespace PWAStats
             abHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             abHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             abHead.Children.Add(Theme.MakeBoundText("变更前后对比", 18, "TextBrush", FontWeights.Bold));
-            _abMilestoneSelect = new ComboBox { MinWidth = 190 };
+            StackPanel abControls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _abMilestoneSelect = new ComboBox { MinWidth = 178, MaxWidth = 260 };
             _abMilestoneSelect.SelectionChanged += delegate(object s, SelectionChangedEventArgs e)
             {
                 if (!_suppressTrendEvents) LoadAbCompare();
             };
-            Grid.SetColumn(_abMilestoneSelect, 1);
-            abHead.Children.Add(_abMilestoneSelect);
+            abControls.Children.Add(_abMilestoneSelect);
+
+            _abWindowSelect = new ComboBox { MinWidth = 96, Margin = new Thickness(8, 0, 0, 0) };
+            _abWindowSelect.Items.Add(new ComboOption { Value = "7", Label = "±7 天" });
+            _abWindowSelect.Items.Add(new ComboOption { Value = "14", Label = "±14 天" });
+            _abWindowSelect.Items.Add(new ComboOption { Value = "30", Label = "±30 天" });
+            _abWindowSelect.Items.Add(new ComboOption { Value = "adj", Label = "相邻节点" });
+            _abWindowSelect.SelectedIndex = 1;
+            _abWindowSelect.SelectionChanged += delegate(object s, SelectionChangedEventArgs e)
+            {
+                if (!_suppressTrendEvents) LoadAbCompare();
+            };
+            abControls.Children.Add(_abWindowSelect);
+
+            Grid.SetColumn(abControls, 1);
+            abHead.Children.Add(abControls);
             abCol.Children.Add(abHead);
             _abContent = new StackPanel();
             abCol.Children.Add(_abContent);
@@ -2791,7 +2848,9 @@ namespace PWAStats
             toolbar.Children.Add(_mCount);
             panel.Children.Add(toolbar);
 
-            panel.Children.Add(MakeAllMatchesHeader());
+            _matchesHeaderHost = new StackPanel();
+            _matchesHeaderHost.Children.Add(MakeAllMatchesHeader());
+            panel.Children.Add(_matchesHeaderHost);
             _matchesRows = new StackPanel();
             panel.Children.Add(_matchesRows);
 
@@ -2936,6 +2995,12 @@ namespace PWAStats
 
             _suppressTrendEvents = true;
             PopulateMapCombo(_trMap, maps, "全部地图");
+            if (!_trModeDefaultApplied && meta.total_matches > 0)
+            {
+                bool hasLongOnline = _core.Store.ListMatches(_steamId, null, "match_online", true, null, false, 1, 0).Count > 0;
+                SelectComboValue(_trMode, hasLongOnline ? "match_online" : "online");
+                _trModeDefaultApplied = true;
+            }
             _suppressTrendEvents = false;
 
             _suppressMatchEvents = true;
@@ -3026,7 +3091,7 @@ namespace PWAStats
             List<string> metaParts = new List<string>();
             if (!string.IsNullOrEmpty(m.ended_at)) metaParts.Add(m.ended_at.Length >= 16 ? m.ended_at.Substring(0, 16) : m.ended_at);
             metaParts.Add(MatchPresentation.FmtDur(m.valid_sec));
-            string modeTxt = MatchPresentation.ModeLabel(m.mode_tag);
+            string modeTxt = MatchPresentation.FormatModeWithSource(m);
             if (!string.IsNullOrEmpty(modeTxt)) metaParts.Add(modeTxt);
             _repMeta.Text = string.Join(" · ", metaParts.ToArray());
 
@@ -3301,7 +3366,7 @@ namespace PWAStats
                 { "延迟分布", pingDist },
                 { "对局服务器 IP", string.IsNullOrEmpty(m.server_ip) ? "-" : m.server_ip },
                 { "有效 / 排除帧数", m.total_frames.ToString("N0", CultureInfo.InvariantCulture) + " / " + m.excluded_frames.ToString("N0", CultureInfo.InvariantCulture) },
-                { "极端尖峰 (95%秒)", spikeStr },
+                { "最差 5% 秒尖峰", spikeStr },
                 { "显卡提交 (每秒最慢)", m.present_1s50_ms.HasValue ? (MatchPresentation.FmtNum(m.present_1s50_ms, 2) + " ms") : "-" }
             };
             for (int r = 0; r < 4; r++) _envKvGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -3387,7 +3452,8 @@ namespace PWAStats
                 AddCell(g, 4, MatchPresentation.FmtNum(m.p1_fps, 0), Theme.Text, true, true, 0);
                 AddCell(g, 5, MatchPresentation.FmtNum(m.p01_fps_est, 0), Theme.Text, true, true, 0);
                 AddCell(g, 6, netStr, Theme.Text, true, true, 0);
-                AddCell(g, 7, st.Text, stBrush, false, false, 20);
+                TextBlock stTb = AddCell(g, 7, st.Text, stBrush, false, false, 20);
+                if (st.All.Count > 0) stTb.ToolTip = string.Join("\n", st.All.ToArray());
 
                 rowBorder.Child = g;
                 _recentRows.Children.Add(rowBorder);
@@ -3421,7 +3487,7 @@ namespace PWAStats
             return b;
         }
 
-        private static void AddCell(Grid g, int col, string text, Brush fg, bool rightAlign, bool tabular, double leftMargin)
+        private static TextBlock AddCell(Grid g, int col, string text, Brush fg, bool rightAlign, bool tabular, double leftMargin)
         {
             TextBlock tb = tabular
                 ? Theme.MakeNumText(text, 13, fg, FontWeights.Normal)
@@ -3431,6 +3497,7 @@ namespace PWAStats
             if (leftMargin > 0) tb.Margin = new Thickness(leftMargin, 0, 0, 0);
             Grid.SetColumn(tb, col);
             g.Children.Add(tb);
+            return tb;
         }
 
         // ---------------- Tab 2: Trends Rendering ----------------
@@ -3511,7 +3578,15 @@ namespace PWAStats
                 Grid.SetColumn(sp, 0);
                 g.Children.Add(sp);
 
+                Milestone editMs = ms;
                 int mid = ms.id;
+                StackPanel msActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                Button editBtn = new Button { Content = "编辑", Style = Theme.GetStyle("LinkBtn"), Margin = new Thickness(0, 0, 10, 0) };
+                editBtn.Click += delegate(object s, RoutedEventArgs e)
+                {
+                    Window dlg = CreateAddMilestoneDialog(true, editMs);
+                    dlg.ShowDialog();
+                };
                 Button delBtn = new Button { Content = "删除", Style = Theme.GetStyle("LinkBtn") };
                 delBtn.Click += delegate(object s, RoutedEventArgs e)
                 {
@@ -3519,8 +3594,10 @@ namespace PWAStats
                     ShowToast("已删除节点");
                     LoadTrendsTab();
                 };
-                Grid.SetColumn(delBtn, 1);
-                g.Children.Add(delBtn);
+                msActions.Children.Add(editBtn);
+                msActions.Children.Add(delBtn);
+                Grid.SetColumn(msActions, 1);
+                g.Children.Add(msActions);
 
                 row.Child = g;
                 _milestoneList.Children.Add(row);
@@ -3552,29 +3629,91 @@ namespace PWAStats
                 return;
             }
 
-            string beforeStart = msDt.AddDays(-14).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            string winVal = SelectedComboValue(_abWindowSelect);
+            if (string.IsNullOrEmpty(winVal)) winVal = "14";
+            string beforeStart;
             string beforeEnd = normMs;
             string afterStart = normMs;
-            string afterEnd = (ms.event_date != null && ms.event_date.Trim().Length == 10)
-                ? msDt.AddDays(14).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-                : msDt.AddDays(14).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            string afterEnd;
+            string dispBeforeStart;
+            string dispAfterEnd;
+            string emptyWindowDesc;
+
+            if (winVal == "adj")
+            {
+                List<Milestone> chrono = _milestones
+                    .OrderBy(x => StatsStore.NormalizeMilestoneTime(x.event_date), StringComparer.Ordinal)
+                    .ThenBy(x => x.id)
+                    .ToList();
+                int idx = chrono.FindIndex(x => x.id == ms.id);
+                if (idx > 0)
+                {
+                    string prevNorm = StatsStore.NormalizeMilestoneTime(chrono[idx - 1].event_date);
+                    beforeStart = prevNorm;
+                    dispBeforeStart = MatchPresentation.FmtMilestoneTime(chrono[idx - 1].event_date);
+                }
+                else
+                {
+                    beforeStart = "2000-01-01 00:00:00";
+                    dispBeforeStart = "最早";
+                }
+                if (idx >= 0 && idx + 1 < chrono.Count)
+                {
+                    string nextNorm = StatsStore.NormalizeMilestoneTime(chrono[idx + 1].event_date);
+                    DateTime nextDt;
+                    if (DateTime.TryParseExact(nextNorm, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out nextDt))
+                    {
+                        afterEnd = nextDt.AddSeconds(-1).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                    }
+                    else
+                    {
+                        afterEnd = nextNorm;
+                    }
+                    dispAfterEnd = MatchPresentation.FmtMilestoneTime(chrono[idx + 1].event_date) + " 前";
+                }
+                else
+                {
+                    afterEnd = "2099-12-31 23:59:59";
+                    dispAfterEnd = "最新";
+                }
+                emptyWindowDesc = "相邻节点区间内";
+            }
+            else
+            {
+                int days = 14;
+                int parsedDays;
+                if (int.TryParse(winVal, out parsedDays) && parsedDays > 0) days = parsedDays;
+                beforeStart = msDt.AddDays(-days).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                afterEnd = (ms.event_date != null && ms.event_date.Trim().Length == 10)
+                    ? msDt.AddDays(days).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                    : msDt.AddDays(days).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                dispBeforeStart = msDt.AddDays(-days).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
+                dispAfterEnd = (ms.event_date != null && ms.event_date.Trim().Length == 10)
+                    ? msDt.AddDays(days).ToString("MM-dd", CultureInfo.InvariantCulture) + " 23:59"
+                    : msDt.AddDays(days).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
+                emptyWindowDesc = "该节点前后 " + days.ToString(CultureInfo.InvariantCulture) + " 天内";
+            }
+
+            string curMap = SelectedComboValue(_trMap);
+            if (string.IsNullOrEmpty(curMap))
+            {
+                TextBlock mapHint = Theme.MakeText("提示：建议筛选单张地图对比，避免不同地图负载差异", 12, Theme.TextMuted, FontWeights.Normal);
+                mapHint.Margin = new Thickness(0, 0, 0, 8);
+                _abContent.Children.Add(mapHint);
+            }
 
             AbCompareResult res = _core.Store.GetAbCompare(
                 beforeStart, beforeEnd, afterStart, afterEnd,
-                SelectedComboValue(_trMap), _steamId, SelectedComboValue(_trMode), true);
+                curMap, _steamId, SelectedComboValue(_trMode), true);
 
             if (res.before.count == 0 && res.after.count == 0)
             {
-                TextBlock empty = Theme.MakeText("该节点前后 14 天内暂无符合当前筛选的对局。", 13, Theme.TextSec, FontWeights.Normal);
+                TextBlock empty = Theme.MakeText(emptyWindowDesc + "暂无符合当前筛选的对局。", 13, Theme.TextSec, FontWeights.Normal);
                 _abContent.Children.Add(empty);
                 return;
             }
 
             string dispMs = MatchPresentation.FmtMilestoneTime(ms.event_date);
-            string dispBeforeStart = msDt.AddDays(-14).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
-            string dispAfterEnd = (ms.event_date != null && ms.event_date.Trim().Length == 10)
-                ? msDt.AddDays(14).ToString("MM-dd", CultureInfo.InvariantCulture) + " 23:59"
-                : msDt.AddDays(14).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
             TextBlock caption = Theme.MakeText(
                 "变更前 (" + dispBeforeStart + " ~ " + dispMs + " 前) vs 变更后 (" + dispMs + " 起 ~ " + dispAfterEnd + ")",
                 12, Theme.TextSec, FontWeights.Normal);
@@ -3644,14 +3783,14 @@ namespace PWAStats
 
         private static void AddServerColumns(Grid g)
         {
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.5, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.7, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.9, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.85, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.65, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.85, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
         }
 
         private Border MakeServerHeader()
@@ -3693,7 +3832,11 @@ namespace PWAStats
                 Brush ulB = (s.avg_ul_drop ?? 0) >= 0.5 ? Theme.Bad : Theme.Text;
                 Brush oooB = (s.avg_dl_ooo ?? 0) >= 2.0 ? Theme.Warn : Theme.Text;
 
-                AddCell(g, 0, s.server_ip, Theme.Text, false, true, 0);
+                string srvDisplay = !string.IsNullOrEmpty(s.region_label)
+                    ? (s.server_ip + " (" + s.region_label + ")")
+                    : s.server_ip;
+                TextBlock srvTb = AddCell(g, 0, srvDisplay, Theme.Text, false, true, 0);
+                srvTb.ToolTip = srvDisplay;
                 AddCell(g, 1, s.matches.ToString(CultureInfo.InvariantCulture), Theme.Text, true, true, 0);
                 AddCell(g, 2, MatchPresentation.FmtNum(s.avg_ping_p50, 1) + " ms", Theme.Text, true, true, 0);
                 AddCell(g, 3, MatchPresentation.FmtNum(s.avg_ping_p95, 1) + " ms", Theme.Text, true, true, 0);
@@ -3729,13 +3872,39 @@ namespace PWAStats
             Grid g = new Grid();
             AddAllMatchesColumns(g);
             string[] hdrs = new string[] { "时间", "地图", "类型", "时长", "平均帧", "1% Low", "每秒低帧", "落差", "延迟 / 丢包", "状态" };
+            string[] sortFields = new string[] { "ended_at", null, null, "valid_sec", "avg_fps", "p1_fps", "p01_fps_est", "gap", "ping_p50", null };
             bool[] right = new bool[] { false, false, false, true, true, true, true, true, true, false };
             for (int i = 0; i < hdrs.Length; i++)
             {
-                TextBlock tb = Theme.MakeBoundText(hdrs[i], 13, "TextMutedBrush", FontWeights.Medium);
+                string field = sortFields[i];
+                bool isActive = !string.IsNullOrEmpty(field) && string.Equals(_matchSortField, field, StringComparison.Ordinal);
+                string text = isActive ? (hdrs[i] + (_matchSortDesc ? " ▾" : " ▴")) : hdrs[i];
+                TextBlock tb = Theme.MakeBoundText(text, 13, isActive ? "TextBrush" : "TextMutedBrush", FontWeights.Medium);
                 if (i == 6) tb.ToolTip = Theme.LowFpsToolTip;
                 if (right[i]) tb.HorizontalAlignment = HorizontalAlignment.Right;
                 else if (i == 9) tb.Margin = new Thickness(18, 0, 0, 0);
+
+                if (!string.IsNullOrEmpty(field))
+                {
+                    string sortKey = field;
+                    tb.Cursor = Cursors.Hand;
+                    tb.Background = Brushes.Transparent;
+                    tb.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+                    {
+                        if (_matchSortField == sortKey)
+                        {
+                            _matchSortDesc = !_matchSortDesc;
+                        }
+                        else
+                        {
+                            _matchSortField = sortKey;
+                            _matchSortDesc = (sortKey != "ping_p50");
+                        }
+                        RefreshMatchesHeader();
+                        SortMatchesCache();
+                        RenderMatchesPage();
+                    };
+                }
                 Grid.SetColumn(tb, i);
                 g.Children.Add(tb);
             }
@@ -3743,22 +3912,93 @@ namespace PWAStats
             return b;
         }
 
+        private void RefreshMatchesHeader()
+        {
+            if (_matchesHeaderHost == null) return;
+            _matchesHeaderHost.Children.Clear();
+            _matchesHeaderHost.Children.Add(MakeAllMatchesHeader());
+        }
+
+        private static int CompareNullableDouble(double? a, double? b, bool desc)
+        {
+            if (!a.HasValue && !b.HasValue) return 0;
+            if (!a.HasValue) return 1;
+            if (!b.HasValue) return -1;
+            int cmp = a.Value.CompareTo(b.Value);
+            return desc ? -cmp : cmp;
+        }
+
+        private void SortMatchesCache()
+        {
+            string field = _matchSortField;
+            bool desc = _matchSortDesc;
+            _allMatchesCache.Sort(delegate(MatchRecord a, MatchRecord b)
+            {
+                int c = 0;
+                if (field == "valid_sec")
+                {
+                    c = a.valid_sec.CompareTo(b.valid_sec);
+                    if (desc) c = -c;
+                }
+                else if (field == "avg_fps")
+                {
+                    c = a.avg_fps.CompareTo(b.avg_fps);
+                    if (desc) c = -c;
+                }
+                else if (field == "p1_fps")
+                {
+                    c = a.p1_fps.CompareTo(b.p1_fps);
+                    if (desc) c = -c;
+                }
+                else if (field == "p01_fps_est")
+                {
+                    c = CompareNullableDouble(a.p01_fps_est, b.p01_fps_est, desc);
+                }
+                else if (field == "gap")
+                {
+                    double? ga = (a.p1_fps > 0 && a.p01_fps_est.HasValue) ? (double?)(a.p1_fps - a.p01_fps_est.Value) : null;
+                    double? gb = (b.p1_fps > 0 && b.p01_fps_est.HasValue) ? (double?)(b.p1_fps - b.p01_fps_est.Value) : null;
+                    c = CompareNullableDouble(ga, gb, desc);
+                }
+                else if (field == "ping_p50")
+                {
+                    double? pa = a.ping_p50.HasValue ? (double?)a.ping_p50.Value : null;
+                    double? pb = b.ping_p50.HasValue ? (double?)b.ping_p50.Value : null;
+                    c = CompareNullableDouble(pa, pb, desc);
+                }
+                else
+                {
+                    c = string.Compare(a.ended_at ?? "", b.ended_at ?? "", StringComparison.Ordinal);
+                    if (desc) c = -c;
+                }
+                if (c != 0) return c;
+                return b.id.CompareTo(a.id);
+            });
+        }
+
         private void LoadMatchesTab()
         {
-            List<MatchRecord> items = _core.Store.ListMatches(
+            _allMatchesCache = _core.Store.ListMatches(
                 _steamId,
                 SelectedComboValue(_mMap),
                 SelectedComboValue(_mMode),
                 _mHideNoise.IsChecked == true,
                 null,
                 _mAnomalyOnly.IsChecked == true,
-                500,
+                5000,
                 0);
+            _matchesDisplayLimit = 250;
+            SortMatchesCache();
+            RefreshMatchesHeader();
+            RenderMatchesPage();
+        }
 
-            _mCount.Text = "共 " + items.Count.ToString(CultureInfo.InvariantCulture) + " 局";
+        private void RenderMatchesPage()
+        {
+            _mCount.Text = "共 " + _allMatchesCache.Count.ToString(CultureInfo.InvariantCulture) + " 局";
             _matchesRows.Children.Clear();
 
-            if (items.Count == 0)
+            if (_allMatchesCache.Count == 0)
             {
                 Border b = new Border { Padding = new Thickness(10, 12, 10, 12) };
                 b.Child = Theme.MakeText("无匹配对局", 13, Theme.TextSec, FontWeights.Normal);
@@ -3766,9 +4006,10 @@ namespace PWAStats
                 return;
             }
 
-            for (int i = 0; i < items.Count; i++)
+            int showCount = Math.Min(_matchesDisplayLimit, _allMatchesCache.Count);
+            for (int i = 0; i < showCount; i++)
             {
-                MatchRecord m = items[i];
+                MatchRecord m = _allMatchesCache[i];
                 int? gap = (m.p1_fps > 0 && m.p01_fps_est.HasValue)
                     ? (int?)Math.Round(m.p1_fps - m.p01_fps_est.Value, 0, MidpointRounding.AwayFromZero)
                     : null;
@@ -3785,7 +4026,7 @@ namespace PWAStats
                 AddAllMatchesColumns(g);
                 AddCell(g, 0, MatchPresentation.FmtShortTime(m.ended_at), Theme.Text, false, true, 0);
                 AddCell(g, 1, MatchPresentation.MapZh(m.map_name), Theme.Text, false, false, 0);
-                string ml = MatchPresentation.ModeLabel(m.mode_tag);
+                string ml = MatchPresentation.FormatModeWithSource(m);
                 AddCell(g, 2, string.IsNullOrEmpty(ml) ? "-" : ml, Theme.TextSec, false, false, 0);
                 AddCell(g, 3, MatchPresentation.FmtDur(m.valid_sec), Theme.Text, true, true, 0);
                 AddCell(g, 4, MatchPresentation.FmtNum(m.avg_fps, 0), Theme.Text, true, true, 0);
@@ -3793,14 +4034,131 @@ namespace PWAStats
                 AddCell(g, 6, MatchPresentation.FmtNum(m.p01_fps_est, 0), Theme.Text, true, true, 0);
                 AddCell(g, 7, gapTxt, gapB, true, true, 0);
                 AddCell(g, 8, netStr, Theme.Text, true, true, 0);
-                AddCell(g, 9, st.Text, stB, false, false, 18);
+                TextBlock stTb = AddCell(g, 9, st.Text, stB, false, false, 18);
+                if (st.All.Count > 0) stTb.ToolTip = string.Join("\n", st.All.ToArray());
 
                 row.Child = g;
                 _matchesRows.Children.Add(row);
             }
+
+            if (_allMatchesCache.Count > showCount)
+            {
+                int rem = _allMatchesCache.Count - showCount;
+                Border moreWrap = new Border { Padding = new Thickness(0, 14, 0, 4) };
+                Button btnMore = new Button
+                {
+                    Content = "展开剩余 " + rem.ToString(CultureInfo.InvariantCulture) + " 局",
+                    Style = Theme.GetStyle("GhostBtn"),
+                    HorizontalAlignment = HorizontalAlignment.Center
+                };
+                btnMore.Click += delegate(object s, RoutedEventArgs e)
+                {
+                    _matchesDisplayLimit += 250;
+                    RenderMatchesPage();
+                };
+                moreWrap.Child = btnMore;
+                _matchesRows.Children.Add(moreWrap);
+            }
         }
 
         // ---------------- Actions & Dialogs ----------------
+        private void StartBackgroundSync(bool force, bool silent, bool forceRefreshIfEmpty, Action<SyncSummary, Exception> onDone)
+        {
+            if (_isSyncing) return;
+            _isSyncing = true;
+            _lastAutoSyncUtc = DateTime.UtcNow;
+            if (!silent && _btnRefresh != null) _btnRefresh.IsEnabled = false;
+
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                SyncSummary sync = null;
+                Exception err = null;
+                try
+                {
+                    sync = _core.Sync(force);
+                }
+                catch (Exception ex)
+                {
+                    err = ex;
+                }
+
+                Dispatcher.BeginInvoke(new Action(delegate()
+                {
+                    _isSyncing = false;
+                    if (_btnRefresh != null) _btnRefresh.IsEnabled = true;
+
+                    if (err != null)
+                    {
+                        if (!silent) ShowToast("刷新失败: " + err.Message);
+                    }
+                    else if (sync != null)
+                    {
+                        if (!silent)
+                        {
+                            LoadStatusAndData();
+                            string msg;
+                            if (!sync.save_ok)
+                            {
+                                msg = "本地缓存保存失败，请检查磁盘空间或权限";
+                            }
+                            else if (sync.files_failed > 0)
+                            {
+                                msg = string.Format(CultureInfo.InvariantCulture,
+                                    "{0}（{1} 份日志读取失败）",
+                                    sync.matches_added > 0 ? ("已导入 " + sync.matches_added.ToString(CultureInfo.InvariantCulture) + " 局新数据") : (force ? "全量重扫完成" : "已检查最新日志"),
+                                    sync.files_failed);
+                            }
+                            else if (force)
+                            {
+                                msg = sync.matches_added > 0
+                                    ? ("全量重扫完成，新增 " + sync.matches_added.ToString(CultureInfo.InvariantCulture) + " 局")
+                                    : "全量重扫完成";
+                            }
+                            else
+                            {
+                                msg = sync.matches_added > 0
+                                    ? ("已导入 " + sync.matches_added.ToString(CultureInfo.InvariantCulture) + " 局新数据")
+                                    : "已是最新";
+                            }
+                            ShowToast(msg);
+                        }
+                        else
+                        {
+                            bool hasNow = _core.Store.GetMeta().total_matches > 0;
+                            if (sync.matches_added > 0 || (forceRefreshIfEmpty && hasNow))
+                            {
+                                LoadStatusAndData();
+                            }
+                            if (!sync.save_ok)
+                            {
+                                ShowToast("本地缓存保存失败，请检查磁盘空间或权限");
+                            }
+                            else if (sync.matches_added > 0)
+                            {
+                                ShowToast("已自动导入 " + sync.matches_added.ToString(CultureInfo.InvariantCulture) + " 局新对局");
+                            }
+                        }
+                    }
+
+                    if (onDone != null) onDone(sync, err);
+                }));
+            });
+        }
+
+        private void CopyShortTextSummary()
+        {
+            if (_currentMatch == null) return;
+            try
+            {
+                Clipboard.SetText(MatchPresentation.BuildShortTextSummary(_currentMatch, _core.Hardware));
+                ShowToast("已复制文字战报");
+            }
+            catch (Exception ex)
+            {
+                ShowToast("复制失败: " + ex.Message);
+            }
+        }
+
         private void CopyAiPrompt()
         {
             if (_currentMatch == null) return;
@@ -3893,6 +4251,7 @@ namespace PWAStats
             dlg.Owner = this;
             dlg.WindowStartupLocation = WindowStartupLocation.CenterOwner;
             dlg.Width = 620;
+            dlg.MaxHeight = Math.Max(480, SystemParameters.WorkArea.Height - 48);
             dlg.SizeToContent = SizeToContent.Height;
             dlg.ResizeMode = ResizeMode.NoResize;
             Theme.ConfigureWindowText(dlg);
@@ -3904,6 +4263,15 @@ namespace PWAStats
             Border rootBorder = new Border { Padding = new Thickness(24, 22, 24, 20) };
             Theme.Bind(rootBorder, Border.BackgroundProperty, "SurfaceBrush");
 
+            Grid layout = new Grid();
+            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            ScrollViewer sv = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
             StackPanel sp = new StackPanel();
             TextBlock title = Theme.MakeBoundText("全平台日志配置引导", 18, "TextBrush", FontWeights.Bold);
             title.Margin = new Thickness(0, 0, 0, 14);
@@ -3922,13 +4290,17 @@ namespace PWAStats
             };
             renderGuide();
             sp.Children.Add(guideHost);
+            sv.Content = sp;
+            Grid.SetRow(sv, 0);
+            layout.Children.Add(sv);
 
-            Grid foot = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+            Grid foot = new Grid { Margin = new Thickness(0, 14, 0, 0) };
+            foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            Button btnRecheck = new Button { Content = "重新检测状态", Style = Theme.GetStyle("GhostBtn") };
+            Button btnRecheck = new Button { Content = "重新检测状态", Style = Theme.GetStyle("GhostBtn"), Margin = new Thickness(0, 0, 8, 0) };
             btnRecheck.Click += delegate(object s, RoutedEventArgs e)
             {
                 renderGuide();
@@ -3937,13 +4309,32 @@ namespace PWAStats
             Grid.SetColumn(btnRecheck, 0);
             foot.Children.Add(btnRecheck);
 
+            Button btnManualDir = new Button { Content = "手动选目录", Style = Theme.GetStyle("GhostBtn") };
+            btnManualDir.Click += delegate(object s, RoutedEventArgs e)
+            {
+                string picked = BrowseForFolder(_core.LogDir);
+                if (string.IsNullOrEmpty(picked)) return;
+                string err;
+                if (!_core.SetLogDir(picked, false, out err))
+                {
+                    ShowToast(err);
+                    return;
+                }
+                LoadStatusAndData();
+                renderGuide();
+                ShowToast("已更新目录并同步完成");
+            };
+            Grid.SetColumn(btnManualDir, 1);
+            foot.Children.Add(btnManualDir);
+
             Button btnClose = new Button { Content = "关闭", Style = Theme.GetStyle("PrimaryBtn"), IsCancel = true, MinWidth = 76 };
             btnClose.Click += delegate(object s, RoutedEventArgs e) { dlg.Close(); };
-            Grid.SetColumn(btnClose, 2);
+            Grid.SetColumn(btnClose, 3);
             foot.Children.Add(btnClose);
 
-            sp.Children.Add(foot);
-            rootBorder.Child = sp;
+            Grid.SetRow(foot, 1);
+            layout.Children.Add(foot);
+            rootBorder.Child = layout;
             dlg.Content = rootBorder;
             return dlg;
         }
@@ -3955,6 +4346,7 @@ namespace PWAStats
             dlg.Owner = this;
             dlg.WindowStartupLocation = WindowStartupLocation.CenterOwner;
             dlg.Width = 640;
+            dlg.MaxHeight = Math.Max(480, SystemParameters.WorkArea.Height - 48);
             dlg.SizeToContent = SizeToContent.Height;
             dlg.ResizeMode = ResizeMode.NoResize;
             Theme.ConfigureWindowText(dlg);
@@ -3966,6 +4358,15 @@ namespace PWAStats
             Border rootBorder = new Border { Padding = new Thickness(22, 20, 22, 20) };
             Theme.Bind(rootBorder, Border.BackgroundProperty, "SurfaceBrush");
 
+            Grid dlgLayout = new Grid();
+            dlgLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            dlgLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            ScrollViewer dlgScroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
             StackPanel sp = new StackPanel();
             TextBlock info = Theme.MakeBoundText("", 13, "TextSecBrush", FontWeights.Normal);
             info.TextWrapping = TextWrapping.Wrap;
@@ -4124,18 +4525,33 @@ namespace PWAStats
             Button btnRescan = new Button { Content = "全量重扫", Style = Theme.GetStyle("GhostBtn"), Margin = new Thickness(0, 0, 8, 0) };
             btnRescan.Click += delegate(object s, RoutedEventArgs e)
             {
-                try
+                if (_isSyncing)
                 {
-                    _core.Sync(true);
-                    LoadStatusAndData();
-                    ShowToast("全量重扫完成");
-                    dlg.Close();
-                }
-                catch (Exception ex)
-                {
-                    errTb.Text = ex.Message;
+                    errTb.Text = "正在同步日志，请稍候";
                     errTb.Visibility = Visibility.Visible;
+                    return;
                 }
+                errTb.Visibility = Visibility.Collapsed;
+                btnRescan.IsEnabled = false;
+                btnRescan.Content = "重扫中...";
+                StartBackgroundSync(true, false, false, delegate(SyncSummary sync, Exception ex)
+                {
+                    btnRescan.Content = "全量重扫";
+                    btnRescan.IsEnabled = true;
+                    if (ex != null)
+                    {
+                        errTb.Text = ex.Message;
+                        errTb.Visibility = Visibility.Visible;
+                        return;
+                    }
+                    if (sync != null && !sync.save_ok)
+                    {
+                        errTb.Text = "本地缓存保存失败，请检查磁盘空间或权限";
+                        errTb.Visibility = Visibility.Visible;
+                        return;
+                    }
+                    if (dlg.IsVisible) dlg.Close();
+                });
             };
             Grid.SetColumn(btnRescan, 1); foot.Children.Add(btnRescan);
 
@@ -4158,25 +4574,56 @@ namespace PWAStats
             };
             Grid.SetColumn(btnSave, 5); foot.Children.Add(btnSave);
 
-            sp.Children.Add(foot);
-            rootBorder.Child = sp;
+            dlgScroll.Content = sp;
+            Grid.SetRow(dlgScroll, 0);
+            dlgLayout.Children.Add(dlgScroll);
+            Grid.SetRow(foot, 1);
+            dlgLayout.Children.Add(foot);
+            rootBorder.Child = dlgLayout;
             dlg.Content = rootBorder;
             dlg.ShowDialog();
         }
 
         private void ShowAddMilestoneDialog()
         {
-            Window dlg = CreateAddMilestoneDialog(false);
+            Window dlg = CreateAddMilestoneDialog(false, null);
             dlg.ShowDialog();
+        }
+
+        private static UIElement WrapWithPlaceholder(TextBox tb, string placeholder)
+        {
+            Grid g = new Grid();
+            TextBlock ph = Theme.MakeBoundText(placeholder, 13, "TextMutedBrush", FontWeights.Normal);
+            ph.Margin = new Thickness(11, 0, 11, 0);
+            ph.VerticalAlignment = VerticalAlignment.Center;
+            ph.IsHitTestVisible = false;
+            ph.TextTrimming = TextTrimming.CharacterEllipsis;
+            ph.Visibility = string.IsNullOrEmpty(tb.Text) ? Visibility.Visible : Visibility.Collapsed;
+            tb.TextChanged += delegate(object s, TextChangedEventArgs e)
+            {
+                ph.Visibility = string.IsNullOrEmpty(tb.Text) ? Visibility.Visible : Visibility.Collapsed;
+            };
+            g.Children.Add(tb);
+            g.Children.Add(ph);
+            return g;
         }
 
         public Window CreateAddMilestoneDialog(bool startInCustomMode)
         {
+            return CreateAddMilestoneDialog(startInCustomMode, null);
+        }
+
+        public Window CreateAddMilestoneDialog(bool startInCustomMode, Milestone editing)
+        {
+            bool isEdit = editing != null;
+            string dlgTitle = isEdit ? "编辑变更节点" : "添加变更节点";
+
             Window dlg = new Window();
-            dlg.Title = "添加变更节点";
+            dlg.Title = dlgTitle;
             dlg.Owner = this;
             dlg.WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            dlg.Width = 468;
+            dlg.Width = 486;
+            dlg.MaxHeight = Math.Max(480, SystemParameters.WorkArea.Height - 48);
             dlg.SizeToContent = SizeToContent.Height;
             dlg.ResizeMode = ResizeMode.NoResize;
             dlg.Background = Theme.Surface;
@@ -4187,7 +4634,20 @@ namespace PWAStats
             Theme.Bind(dlg, Control.ForegroundProperty, "TextBrush");
             Theme.ApplyTitlebar(dlg);
 
+            Grid layout = new Grid();
+            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            ScrollViewer sv = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
             StackPanel sp = new StackPanel();
+
+            TextBlock heading = Theme.MakeBoundText(dlgTitle, 18, "TextBrush", FontWeights.Bold);
+            heading.Margin = new Thickness(0, 0, 0, 14);
+            sp.Children.Add(heading);
 
             // 2-mode segmented toggle
             Border segContainer = new Border
@@ -4226,7 +4686,9 @@ namespace PWAStats
             TextBlock liveClock = Theme.MakeBoundNumText(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), 15, "AccentBrush", FontWeights.Bold);
             nowBox.Child = liveClock;
             nowPanel.Children.Add(nowBox);
-            TextBlock nowHint = Theme.MakeBoundText("保存时自动锁定此刻时间戳，并附带当前主机 6 项硬件快照", 12, "TextMutedBrush", FontWeights.Normal);
+            TextBlock nowHint = Theme.MakeBoundText(
+                isEdit ? "保存时更新为当前时间戳（保留原有硬件快照）" : "保存时自动锁定此刻时间戳，并附带当前主机 6 项硬件快照",
+                12, "TextMutedBrush", FontWeights.Normal);
             nowHint.Margin = new Thickness(0, 6, 0, 0);
             nowPanel.Children.Add(nowHint);
             sp.Children.Add(nowPanel);
@@ -4244,7 +4706,15 @@ namespace PWAStats
             };
 
             // Mode B: Historical DatePicker + Hour + Minute + Match Quick-Anchor
-            DateTime initNow = DateTime.Now;
+            DateTime initDt = DateTime.Now;
+            if (isEdit && !string.IsNullOrEmpty(editing.event_date))
+            {
+                DateTime parsedEdit;
+                if (DateTime.TryParseExact(StatsStore.NormalizeMilestoneTime(editing.event_date), "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out parsedEdit))
+                {
+                    initDt = parsedEdit;
+                }
+            }
             StackPanel customPanel = new StackPanel { Visibility = Visibility.Collapsed };
 
             Grid dtRow = new Grid();
@@ -4254,7 +4724,7 @@ namespace PWAStats
             dtRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) });
             dtRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(74) });
 
-            DatePicker datePicker = new DatePicker { SelectedDate = initNow.Date };
+            DatePicker datePicker = new DatePicker { SelectedDate = initDt.Date };
             Grid.SetColumn(datePicker, 0);
             dtRow.Children.Add(datePicker);
 
@@ -4264,7 +4734,7 @@ namespace PWAStats
                 string hs = h.ToString("D2", CultureInfo.InvariantCulture);
                 hourBox.Items.Add(new ComboOption { Value = hs, Label = hs + " 时" });
             }
-            hourBox.SelectedIndex = initNow.Hour;
+            hourBox.SelectedIndex = initDt.Hour;
             Grid.SetColumn(hourBox, 2);
             dtRow.Children.Add(hourBox);
 
@@ -4279,7 +4749,7 @@ namespace PWAStats
                 string ms = mi.ToString("D2", CultureInfo.InvariantCulture);
                 minBox.Items.Add(new ComboOption { Value = ms, Label = ms + " 分" });
             }
-            minBox.SelectedIndex = initNow.Minute;
+            minBox.SelectedIndex = initDt.Minute;
             Grid.SetColumn(minBox, 4);
             dtRow.Children.Add(minBox);
             customPanel.Children.Add(dtRow);
@@ -4299,7 +4769,12 @@ namespace PWAStats
             for (int i = 0; i < recentMatches.Count; i++)
             {
                 MatchRecord mr = recentMatches[i];
-                string lbl = MatchPresentation.FmtShortTime(mr.ended_at) + " · " + MatchPresentation.MapZh(mr.map_name);
+                int mins = (int)Math.Round(mr.valid_sec / 60.0, 0, MidpointRounding.AwayFromZero);
+                string lbl = string.Format(CultureInfo.InvariantCulture, "{0} · {1} · {2}分 · {3:F0}帧",
+                    MatchPresentation.FmtShortTime(mr.ended_at),
+                    MatchPresentation.MapZh(mr.map_name),
+                    mins,
+                    mr.avg_fps);
                 matchCombo.Items.Add(new ComboOption { Value = i.ToString(CultureInfo.InvariantCulture), Label = lbl });
             }
             if (recentMatches.Count > 0) matchCombo.SelectedIndex = 0;
@@ -4311,6 +4786,45 @@ namespace PWAStats
             }
             Grid.SetColumn(matchCombo, 0);
             anchorRow.Children.Add(matchCombo);
+
+            TextBlock previewTb = Theme.MakeBoundText("", 12, "TextSecBrush", FontWeights.Normal);
+            previewTb.Margin = new Thickness(0, 12, 0, 0);
+
+            bool useCustom = isEdit || startInCustomMode;
+            Action updatePreview = delegate()
+            {
+                DateTime targetDt;
+                if (!useCustom)
+                {
+                    targetDt = DateTime.Now;
+                }
+                else
+                {
+                    if (!datePicker.SelectedDate.HasValue)
+                    {
+                        previewTb.Text = "按此时间对比：请选择有效日期";
+                        return;
+                    }
+                    DateTime d = datePicker.SelectedDate.Value;
+                    int hh = 0;
+                    int mm = 0;
+                    int.TryParse(SelectedComboValue(hourBox), out hh);
+                    int.TryParse(SelectedComboValue(minBox), out mm);
+                    targetDt = new DateTime(d.Year, d.Month, d.Day, hh, mm, 0);
+                }
+
+                int winDays = 14;
+                string curWin = SelectedComboValue(_abWindowSelect);
+                int parsedW;
+                if (int.TryParse(curWin, out parsedW) && parsedW > 0) winDays = parsedW;
+                string norm = targetDt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                string bStart = targetDt.AddDays(-winDays).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                string aEnd = targetDt.AddDays(winDays).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                AbCompareResult ab = _core.Store.GetAbCompare(bStart, norm, norm, aEnd, SelectedComboValue(_trMap), _steamId, SelectedComboValue(_trMode), true);
+                previewTb.Text = string.Format(CultureInfo.InvariantCulture,
+                    "按此时间对比：变更前 {0} 局 / 变更后 {1} 局（±{2}天）",
+                    ab.before.count, ab.after.count, winDays);
+            };
 
             Action<bool> applyAnchor = delegate(bool isBefore)
             {
@@ -4328,7 +4842,12 @@ namespace PWAStats
                 datePicker.SelectedDate = target.Date;
                 hourBox.SelectedIndex = target.Hour;
                 minBox.SelectedIndex = target.Minute;
+                updatePreview();
             };
+
+            datePicker.SelectedDateChanged += delegate(object s, SelectionChangedEventArgs e) { updatePreview(); };
+            hourBox.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { updatePreview(); };
+            minBox.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { updatePreview(); };
 
             Button btnBeforeMatch = new Button
             {
@@ -4361,22 +4880,21 @@ namespace PWAStats
             customPanel.Children.Add(anchorRow);
             sp.Children.Add(customPanel);
 
-            bool useCustom = startInCustomMode;
             Action updateModeUi = delegate()
             {
                 btnModeNow.Tag = useCustom ? null : "Active";
                 btnModeCustom.Tag = useCustom ? "Active" : null;
                 nowPanel.Visibility = useCustom ? Visibility.Collapsed : Visibility.Visible;
                 customPanel.Visibility = useCustom ? Visibility.Visible : Visibility.Collapsed;
+                updatePreview();
             };
             btnModeNow.Click += delegate(object s, RoutedEventArgs e) { useCustom = false; updateModeUi(); };
             btnModeCustom.Click += delegate(object s, RoutedEventArgs e) { useCustom = true; updateModeUi(); };
             updateModeUi();
 
             sp.Children.Add(FieldLabel("变更内容", 14));
-            TextBox titleBox = new TextBox();
-            titleBox.ToolTip = "例如 换 9800X3D、卸载游戏加加、更新显卡驱动";
-            sp.Children.Add(titleBox);
+            TextBox titleBox = new TextBox { Text = isEdit ? (editing.title ?? "") : "" };
+            sp.Children.Add(WrapWithPlaceholder(titleBox, "例如：换 9800X3D、卸载游戏加加、更新驱动"));
 
             sp.Children.Add(FieldLabel("分类", 12));
             ComboBox catBox = new ComboBox { Height = 36 };
@@ -4384,13 +4902,21 @@ namespace PWAStats
             catBox.Items.Add(new ComboOption { Value = "驱动", Label = "驱动" });
             catBox.Items.Add(new ComboOption { Value = "系统", Label = "系统" });
             catBox.Items.Add(new ComboOption { Value = "设置", Label = "设置" });
-            catBox.SelectedIndex = 0;
+            if (isEdit && !string.IsNullOrEmpty(editing.category))
+            {
+                if (!SelectComboValue(catBox, editing.category)) catBox.SelectedIndex = 0;
+            }
+            else
+            {
+                catBox.SelectedIndex = 0;
+            }
             sp.Children.Add(catBox);
 
             sp.Children.Add(FieldLabel("备注（可选）", 12));
-            TextBox noteBox = new TextBox();
-            noteBox.ToolTip = "例如 内存 6400C26 / 4:3 黑边";
-            sp.Children.Add(noteBox);
+            TextBox noteBox = new TextBox { Text = isEdit ? (editing.note ?? "") : "" };
+            sp.Children.Add(WrapWithPlaceholder(noteBox, "可选，例如内存频率或系统版本"));
+
+            sp.Children.Add(previewTb);
 
             TextBlock errTb = Theme.MakeText("", 13, Theme.Bad, FontWeights.Normal);
             errTb.Margin = new Thickness(0, 8, 0, 0);
@@ -4425,10 +4951,19 @@ namespace PWAStats
                     string mm = SelectedComboValue(minBox);
                     eventTs = string.Format(CultureInfo.InvariantCulture, "{0:yyyy-MM-dd} {1}:{2}:00", d, hh, mm);
                 }
-                HardwareSnapshot snap = !useCustom ? HardwareSnapshot.FromHardware(_core.Hardware) : null;
-                _core.Store.AddMilestone(eventTs, titleStr, SelectedComboValue(catBox), (noteBox.Text ?? "").Trim(), snap);
-                dlg.Close();
-                ShowToast("已添加变更节点");
+                if (isEdit)
+                {
+                    _core.Store.UpdateMilestone(editing.id, eventTs, titleStr, SelectedComboValue(catBox), (noteBox.Text ?? "").Trim());
+                    dlg.Close();
+                    ShowToast("已更新变更节点");
+                }
+                else
+                {
+                    HardwareSnapshot snap = !useCustom ? HardwareSnapshot.FromHardware(_core.Hardware) : null;
+                    _core.Store.AddMilestone(eventTs, titleStr, SelectedComboValue(catBox), (noteBox.Text ?? "").Trim(), snap);
+                    dlg.Close();
+                    ShowToast("已添加变更节点");
+                }
                 LoadTrendsTab();
             };
 
@@ -4443,20 +4978,29 @@ namespace PWAStats
             titleBox.KeyDown += enterHandler;
             noteBox.KeyDown += enterHandler;
 
-            StackPanel foot = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 20, 0, 0) };
+            sv.Content = sp;
+            Grid.SetRow(sv, 0);
+            layout.Children.Add(sv);
+
+            StackPanel foot = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
             Button btnCancel = new Button { Content = "取消", Style = Theme.GetStyle("GhostBtn"), IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
             btnCancel.Click += delegate(object s, RoutedEventArgs e) { dlg.Close(); };
             Button btnSave = new Button { Content = "保存", Style = Theme.GetStyle("PrimaryBtn") };
             btnSave.Click += delegate(object s, RoutedEventArgs e) { submitAction(); };
             foot.Children.Add(btnCancel);
             foot.Children.Add(btnSave);
-            sp.Children.Add(foot);
+            Grid.SetRow(foot, 1);
+            layout.Children.Add(foot);
 
             Border rootBorder = new Border { Padding = new Thickness(22, 20, 22, 20) };
             Theme.Bind(rootBorder, Border.BackgroundProperty, "SurfaceBrush");
-            rootBorder.Child = sp;
+            rootBorder.Child = layout;
             dlg.Content = rootBorder;
-            dlg.Loaded += delegate(object s, RoutedEventArgs e) { titleBox.Focus(); };
+            dlg.Loaded += delegate(object s, RoutedEventArgs e)
+            {
+                titleBox.Focus();
+                if (isEdit) titleBox.CaretIndex = titleBox.Text.Length;
+            };
             return dlg;
         }
 
@@ -4516,9 +5060,64 @@ namespace PWAStats
 
     internal static class NativeProgram
     {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        private static string GetStateDir()
+        {
+            return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PWAStats");
+        }
+
+        private static void WriteCrashLog(string source, Exception ex)
+        {
+            try
+            {
+                string dir = GetStateDir();
+                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                string path = System.IO.Path.Combine(dir, "crash.log");
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "] " + source);
+                if (ex != null)
+                {
+                    sb.AppendLine(ex.GetType().FullName + ": " + ex.Message);
+                    if (!string.IsNullOrEmpty(ex.StackTrace)) sb.AppendLine(ex.StackTrace);
+                    if (ex.InnerException != null)
+                    {
+                        sb.AppendLine("Inner: " + ex.InnerException.GetType().FullName + ": " + ex.InnerException.Message);
+                    }
+                }
+                sb.AppendLine();
+                File.AppendAllText(path, sb.ToString(), new UTF8Encoding(false));
+            }
+            catch
+            {
+            }
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
+            {
+                WriteCrashLog("UnhandledException", e.ExceptionObject as Exception);
+            };
+
+            try
+            {
+                FrameworkElement.LanguageProperty.OverrideMetadata(
+                    typeof(FrameworkElement),
+                    new FrameworkPropertyMetadata(XmlLanguage.GetLanguage("zh-CN")));
+            }
+            catch
+            {
+            }
+
             string mode = null;
             string argPath = null;
             string themeOverride = null;
@@ -4548,157 +5147,205 @@ namespace PWAStats
                 }
             }
 
-            string stateDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PWAStats");
+            string stateDir = GetStateDir();
             string statePath = System.IO.Path.Combine(stateDir, "state.json");
 
             if (mode == "self-test")
             {
-                return RunSelfTest(statePath, argPath);
+                return RunSelfTest(argPath);
             }
 
-            Stopwatch startSw = Stopwatch.StartNew();
-            AppCore core = new AppCore(statePath);
-            startSw.Stop();
+            bool isCapture = mode == "capture" || mode == "capture-expanded" || mode == "capture-hw-bottom" || mode == "capture-trends" || mode == "capture-matches" || mode == "capture-milestone-dialog" || mode == "capture-guide";
+            bool isHeadless = isCapture || mode == "export-card";
 
-            string themeName = !string.IsNullOrEmpty(themeOverride)
-                ? themeOverride
-                : core.Store.GetSetting("theme", "dark");
-            bool isLight = string.Equals(themeName, "light", StringComparison.OrdinalIgnoreCase);
-
-            if (mode == "export-card")
+            Mutex singleInstanceMutex = null;
+            try
             {
-                List<MatchRecord> recent = core.Store.ListMatches(null, null, null, true, null, false, 1, 0);
-                if (recent.Count == 0) recent = core.Store.ListMatches(null, null, null, false, null, false, 1, 0);
-                if (recent.Count == 0) return 1;
-                MatchRecord detail = core.Store.GetMatchDetail(recent[0].id);
-                MatchPresentation.ExportMatchPng(detail, argPath, isLight, core.Hardware);
-                return 0;
-            }
-
-            Application app = new Application();
-            Theme.InitAppResources(app.Resources, isLight);
-
-            MainWindow win = new MainWindow(core);
-
-            if (mode == "capture" || mode == "capture-expanded" || mode == "capture-hw-bottom" || mode == "capture-trends" || mode == "capture-matches" || mode == "capture-milestone-dialog" || mode == "capture-guide")
-            {
-                win.Show();
-                Window dlgToCapture = null;
-                if (mode == "capture-expanded")
+                if (!isHeadless)
                 {
-                    win.SetProExpanded(true);
-                    win.UpdateLayout();
-                    win.ScrollVertical(260);
-                }
-                else if (mode == "capture-hw-bottom")
-                {
-                    win.UpdateLayout();
-                    win.ScrollToBottom();
-                }
-                else if (mode == "capture-trends")
-                {
-                    win.SwitchTab("trends");
-                }
-                else if (mode == "capture-matches")
-                {
-                    win.SwitchTab("matches");
-                }
-                else if (mode == "capture-milestone-dialog")
-                {
-                    win.SwitchTab("trends");
-                    win.UpdateLayout();
-                    dlgToCapture = win.CreateAddMilestoneDialog(true);
-                    dlgToCapture.Show();
-                }
-                else if (mode == "capture-guide")
-                {
-                    win.UpdateLayout();
-                    dlgToCapture = win.CreateSetupGuideDialog();
-                    dlgToCapture.Show();
-                }
-
-                DispatcherTimer timer = new DispatcherTimer();
-                timer.Interval = TimeSpan.FromMilliseconds(800);
-                timer.Tick += delegate(object s, EventArgs e)
-                {
-                    timer.Stop();
+                    bool createdNew = false;
                     try
                     {
-                        if (dlgToCapture != null)
-                        {
-                            MainWindow.CaptureWindowToPng(dlgToCapture, argPath);
-                        }
-                        else
-                        {
-                            win.CaptureToPng(argPath);
-                        }
+                        singleInstanceMutex = new Mutex(true, "Local\\PWAStats_SingleInstance_v1", out createdNew);
                     }
-                    finally
+                    catch (AbandonedMutexException)
                     {
-                        if (dlgToCapture != null) dlgToCapture.Close();
-                        win.Close();
-                        app.Shutdown(0);
+                        createdNew = true;
+                    }
+                    if (!createdNew)
+                    {
+                        IntPtr hwnd = FindWindow(null, "PWA Stats");
+                        if (hwnd != IntPtr.Zero)
+                        {
+                            ShowWindow(hwnd, 9);
+                            SetForegroundWindow(hwnd);
+                        }
+                        return 0;
+                    }
+                }
+
+                AppCore core = new AppCore(statePath, !isHeadless);
+
+                string themeName = !string.IsNullOrEmpty(themeOverride)
+                    ? themeOverride
+                    : core.Store.GetSetting("theme", "dark");
+                bool isLight = string.Equals(themeName, "light", StringComparison.OrdinalIgnoreCase);
+
+                if (mode == "export-card")
+                {
+                    List<MatchRecord> recent = core.Store.ListMatches(null, null, null, true, null, false, 1, 0);
+                    if (recent.Count == 0) recent = core.Store.ListMatches(null, null, null, false, null, false, 1, 0);
+                    if (recent.Count == 0) return 1;
+                    MatchRecord detail = core.Store.GetMatchDetail(recent[0].id);
+                    MatchPresentation.ExportMatchPng(detail, argPath, isLight, core.Hardware);
+                    return 0;
+                }
+
+                Application app = new Application();
+                app.DispatcherUnhandledException += delegate(object s, DispatcherUnhandledExceptionEventArgs e)
+                {
+                    WriteCrashLog("DispatcherUnhandledException", e.Exception);
+                    if (!isHeadless)
+                    {
+                        try
+                        {
+                            MessageBox.Show(
+                                "程序遇到未处理的异常，详细信息已写入：%LOCALAPPDATA%\\PWAStats\\crash.log\n\n" + e.Exception.Message,
+                                "PWA Stats 错误",
+                                MessageBoxButton.OK,
+                                MessageBoxImage.Error);
+                        }
+                        catch
+                        {
+                        }
                     }
                 };
-                timer.Start();
-            }
+                Theme.InitAppResources(app.Resources, isLight);
 
-            app.Run(win);
-            return 0;
+                MainWindow win = new MainWindow(core, !isHeadless);
+
+                if (isCapture)
+                {
+                    win.Show();
+                    Window dlgToCapture = null;
+                    if (mode == "capture-expanded")
+                    {
+                        win.SetProExpanded(true);
+                        win.UpdateLayout();
+                        win.ScrollVertical(260);
+                    }
+                    else if (mode == "capture-hw-bottom")
+                    {
+                        win.UpdateLayout();
+                        win.ScrollToBottom();
+                    }
+                    else if (mode == "capture-trends")
+                    {
+                        win.SwitchTab("trends");
+                    }
+                    else if (mode == "capture-matches")
+                    {
+                        win.SwitchTab("matches");
+                    }
+                    else if (mode == "capture-milestone-dialog")
+                    {
+                        win.SwitchTab("trends");
+                        win.UpdateLayout();
+                        dlgToCapture = win.CreateAddMilestoneDialog(true, null);
+                        dlgToCapture.Show();
+                    }
+                    else if (mode == "capture-guide")
+                    {
+                        win.UpdateLayout();
+                        dlgToCapture = win.CreateSetupGuideDialog();
+                        dlgToCapture.Show();
+                    }
+
+                    DispatcherTimer timer = new DispatcherTimer();
+                    timer.Interval = TimeSpan.FromMilliseconds(800);
+                    timer.Tick += delegate(object s, EventArgs e)
+                    {
+                        timer.Stop();
+                        try
+                        {
+                            if (dlgToCapture != null)
+                            {
+                                MainWindow.CaptureWindowToPng(dlgToCapture, argPath);
+                            }
+                            else
+                            {
+                                win.CaptureToPng(argPath);
+                            }
+                        }
+                        finally
+                        {
+                            if (dlgToCapture != null) dlgToCapture.Close();
+                            win.Close();
+                            app.Shutdown(0);
+                        }
+                    };
+                    timer.Start();
+                }
+
+                app.Run(win);
+                return 0;
+            }
+            finally
+            {
+                if (singleInstanceMutex != null)
+                {
+                    try { singleInstanceMutex.ReleaseMutex(); } catch { }
+                    singleInstanceMutex.Dispose();
+                }
+            }
         }
 
-        private static int RunSelfTest(string statePath, string outPath)
+        private static int RunSelfTest(string outPath)
         {
             StringBuilder sb = new StringBuilder();
             Stopwatch sw = Stopwatch.StartNew();
 
-            DiscoverResult found = LogDiscover.DiscoverCsgoLogDir();
-            sb.AppendLine("Discover: source=" + found.source + " path=" + (found.path ?? "<null>") + " logs=" + found.log_count);
-
-            AppCore core = new AppCore(statePath);
-            SyncSummary sync = core.Sync(false);
-            StoreMeta meta = core.Store.GetMeta();
-            sw.Stop();
-
-            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "Sync: files_total={0} files_parsed={1} matches_added={2} matches_total={3} sync_ms={4} total_init_ms={5}",
-                sync.files_total, sync.files_parsed, sync.matches_added, sync.matches_total, sync.elapsed_ms, sw.ElapsedMilliseconds));
-            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "Meta: log_files={0} total_matches={1} valid_matches={2} date_range={3}..{4}",
-                meta.log_files_count, meta.total_matches, meta.valid_matches, meta.date_min ?? "-", meta.date_max ?? "-"));
-
-            List<MatchRecord> recent = core.Store.ListMatches(null, null, null, true, null, false, 1, 0);
-            if (recent.Count == 0)
+            string selfTestDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_selftest_" + Guid.NewGuid().ToString("N"));
+            string statePath = System.IO.Path.Combine(selfTestDir, "state.json");
+            try
             {
-                sb.AppendLine("FAIL: No valid matches found.");
-                WriteSelfTestOutput(sb.ToString(), outPath);
-                return 1;
-            }
+                Directory.CreateDirectory(selfTestDir);
 
-            MatchRecord latest = core.Store.GetMatchDetail(recent[0].id);
-            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                "Latest: id={0} time={1} map={2} ({3}) dur={4} avg={5:F1} p1={6:F1} p01={7} ping={8} present={9} status={10}",
-                latest.id, latest.ended_at, latest.map_name, MatchPresentation.MapZh(latest.map_name),
-                MatchPresentation.FmtDur(latest.valid_sec), latest.avg_fps, latest.p1_fps,
-                MatchPresentation.FmtNum(latest.p01_fps_est, 1), MatchPresentation.FmtNumInt(latest.ping_p50),
-                MatchPresentation.FmtNum(latest.present_1s50_ms, 2), MatchPresentation.GetShortStatus(latest).Text));
+                DiscoverResult found = LogDiscover.DiscoverCsgoLogDir();
+                sb.AppendLine("Discover: source=" + found.source + " path=" + (found.path ?? "<null>") + " logs=" + found.log_count);
 
-            List<MatchRecord> all = core.Store.ListMatches(null, null, null, false, null, false, 1000, 0);
-            MatchRecord lvn = all.FirstOrDefault(m => m.ended_at != null && m.ended_at.Contains("11:36"));
-            if (lvn != null)
-            {
+                AppCore core = new AppCore(statePath, false);
+                SyncSummary sync = core.Sync(false);
+                StoreMeta meta = core.Store.GetMeta();
+                sw.Stop();
+
                 sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
-                    "LVN_1136: id={0} time={1} map={2} avg={3:F1} p1={4:F1} p01={5} present={6} status={7}",
-                    lvn.id, lvn.ended_at, lvn.map_name, lvn.avg_fps, lvn.p1_fps,
-                    MatchPresentation.FmtNum(lvn.p01_fps_est, 1), MatchPresentation.FmtNum(lvn.present_1s50_ms, 2),
-                    MatchPresentation.GetShortStatus(lvn).Text));
-            }
-            else
-            {
-                sb.AppendLine("LVN_1136: not found");
-            }
+                    "Sync: files_total={0} files_parsed={1} matches_added={2} matches_total={3} sync_ms={4} total_init_ms={5}",
+                    sync.files_total, sync.files_parsed, sync.matches_added, sync.matches_total, sync.elapsed_ms, sw.ElapsedMilliseconds));
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "Meta: log_files={0} total_matches={1} valid_matches={2} date_range={3}..{4}",
+                    meta.log_files_count, meta.total_matches, meta.valid_matches, meta.date_min ?? "-", meta.date_max ?? "-"));
 
-            // Diagnostics check (read-only Steam localconfig.vdf + console.log)
+                List<MatchRecord> recent = core.Store.ListMatches(null, null, null, true, null, false, 1, 0);
+                if (recent.Count == 0)
+                {
+                    sb.AppendLine("FAIL: No valid matches found.");
+                    WriteSelfTestOutput(sb.ToString(), outPath);
+                    return 1;
+                }
+
+                MatchRecord latest = core.Store.GetMatchDetail(recent[0].id);
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                    "Latest: id={0} time={1} map={2} ({3}) mode={4} dur={5} avg={6:F1} p1={7:F1} p01={8} ping={9} present={10} status={11}",
+                    latest.id, latest.ended_at, latest.map_name, MatchPresentation.MapZh(latest.map_name),
+                    MatchPresentation.FormatModeWithSource(latest),
+                    MatchPresentation.FmtDur(latest.valid_sec), latest.avg_fps, latest.p1_fps,
+                    MatchPresentation.FmtNum(latest.p01_fps_est, 1), MatchPresentation.FmtNumInt(latest.ping_p50),
+                    MatchPresentation.FmtNum(latest.present_1s50_ms, 2), MatchPresentation.GetShortStatus(latest).Text));
+
+                List<MatchRecord> all = core.Store.ListMatches(null, null, null, false, null, false, 5000, 0);
+
+                // Diagnostics check (read-only Steam localconfig.vdf + console.log)
             LogDiagnostics diag = core.GetLogDiagnostics();
             sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
                 "Diagnostics: pwa_log_count={0} has_console_log={1} console_log_size_mb={2:F2} steam_config_found={3} has_condebug={4} has_append={5}",
@@ -4862,8 +5509,11 @@ namespace PWAStats
             }
 
             string prompt = MatchPresentation.BuildAiPrompt(latest, core.Hardware);
-            bool promptOk = prompt.Length > 200 && prompt.Contains("## VProf 子系统耗时拆解") && prompt.Contains("## 当前主机配置");
-            sb.AppendLine("AI_Prompt: length=" + prompt.Length + " has_vprof=" + prompt.Contains("## VProf 子系统耗时拆解") + " has_hw=" + prompt.Contains("## 当前主机配置"));
+            bool promptOk = prompt.Length > 200 && prompt.Contains("## VProf 子系统耗时拆解") && prompt.Contains("## 当前主机配置") && prompt.Contains("最差 5% 秒尖峰");
+            string shortSum = MatchPresentation.BuildShortTextSummary(latest, core.Hardware);
+            bool summaryOk = !string.IsNullOrEmpty(shortSum) && shortSum.Contains("帧数：") && shortSum.Contains("网络：");
+            sb.AppendLine("AI_Prompt: length=" + prompt.Length + " has_vprof=" + prompt.Contains("## VProf 子系统耗时拆解") + " has_hw=" + prompt.Contains("## 当前主机配置") + " spike_renamed=" + prompt.Contains("最差 5% 秒尖峰"));
+            sb.AppendLine("Short_Summary: length=" + shortSum.Length + " ok=" + summaryOk);
 
             string tmpPngDark = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_selftest_dark_" + Guid.NewGuid().ToString("N") + ".png");
             string tmpPngLight = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "pwastats_selftest_light_" + Guid.NewGuid().ToString("N") + ".png");
@@ -4894,11 +5544,16 @@ namespace PWAStats
             }
             catch { }
             sb.AppendLine("SelfTest_Memory_MB: " + wsMb);
-            bool pass = pngDarkBytes > 1000 && pngLightBytes > 1000 && appIcon != null && promptOk && abSplitOk && consoleOk && sdrOk && rolloverOk && archiveOk && hwOk && hwChangeOk && msSnapOk;
+            bool pass = pngDarkBytes > 1000 && pngLightBytes > 1000 && appIcon != null && promptOk && summaryOk && abSplitOk && consoleOk && sdrOk && rolloverOk && archiveOk && hwOk && hwChangeOk && msSnapOk;
             sb.AppendLine("RESULT: " + (pass ? "PASS" : "FAIL"));
 
             WriteSelfTestOutput(sb.ToString(), outPath);
             return pass ? 0 : 1;
+            }
+            finally
+            {
+                try { if (Directory.Exists(selfTestDir)) Directory.Delete(selfTestDir, true); } catch { }
+            }
         }
 
         private static void WriteSelfTestOutput(string text, string outPath)
