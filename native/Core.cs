@@ -4930,11 +4930,59 @@ namespace PWAStats
             return days <= 7.0 && days >= -2.0;
         }
 
+        private static GraphicsPath CreateRoundedRectPath(float x, float y, float w, float h, float r)
+        {
+            GraphicsPath path = new GraphicsPath();
+            float d = r * 2f;
+            if (d > w) d = w;
+            if (d > h) d = h;
+            if (d <= 0.1f)
+            {
+                path.AddRectangle(new RectangleF(x, y, w, h));
+                return path;
+            }
+            path.AddArc(x, y, d, d, 180f, 90f);
+            path.AddArc(x + w - d, y, d, d, 270f, 90f);
+            path.AddArc(x + w - d, y + h - d, d, d, 0f, 90f);
+            path.AddArc(x, y + h - d, d, d, 90f, 90f);
+            path.CloseFigure();
+            return path;
+        }
+
+        private static void DrawCardLogo(Graphics g, float x, float y, float size)
+        {
+            using (GraphicsPath sq = CreateRoundedRectPath(x, y, size, size, size * 0.22f))
+            using (Brush bg = new SolidBrush(Color.FromArgb(14, 18, 26)))
+            using (Pen rim = new Pen(Color.FromArgb(46, 58, 76), 1f))
+            {
+                g.FillPath(bg, sq);
+                g.DrawPath(rim, sq);
+            }
+            float bw = size * 0.16f;
+            float gap = size * 0.09f;
+            float totalW = bw * 3f + gap * 2f;
+            float x0 = x + (size - totalW) * 0.5f;
+            float bottom = y + size * 0.77f;
+            float br = Math.Max(1f, size * 0.04f);
+
+            using (Brush b1 = new SolidBrush(Color.FromArgb(52, 211, 153)))
+            using (Brush b2 = new SolidBrush(Color.FromArgb(88, 166, 255)))
+            using (Brush b3 = new SolidBrush(Color.FromArgb(229, 169, 60)))
+            using (Brush bLine = new SolidBrush(Color.FromArgb(72, 86, 108)))
+            {
+                using (GraphicsPath p1 = CreateRoundedRectPath(x0, bottom - size * 0.26f, bw, size * 0.26f, br)) g.FillPath(b1, p1);
+                using (GraphicsPath p2 = CreateRoundedRectPath(x0 + bw + gap, bottom - size * 0.40f, bw, size * 0.40f, br)) g.FillPath(b2, p2);
+                using (GraphicsPath p3 = CreateRoundedRectPath(x0 + (bw + gap) * 2f, bottom - size * 0.54f, bw, size * 0.54f, br)) g.FillPath(b3, p3);
+                g.FillRectangle(bLine, x0 - 1f, bottom + size * 0.05f, totalW + 2f, Math.Max(1.2f, size * 0.04f));
+            }
+        }
+
         public static void ExportMatchPng(MatchRecord m, string outputPath, bool isLight, HardwareInfo hw)
         {
             if (m == null) throw new ArgumentNullException("m");
-            const int w = 1120;
-            const int h = 540;
+            bool showHost = (hw != null && IsRecentMatch(m));
+            const int w = 1240;
+            int h = showHost ? 700 : 520;
             const float scale = 2.0f;
 
             using (Bitmap bmp = new Bitmap((int)(w * scale), (int)(h * scale), PixelFormat.Format32bppArgb))
@@ -4945,66 +4993,117 @@ namespace PWAStats
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                     g.ScaleTransform(scale, scale);
 
                     Color bg = isLight ? Color.FromArgb(244, 246, 249) : Color.FromArgb(12, 15, 20);
-                    Color cardBg = isLight ? Color.FromArgb(255, 255, 255) : Color.FromArgb(12, 15, 20);
-                    Color borderOuter = isLight ? Color.FromArgb(220, 226, 236) : Color.FromArgb(31, 255, 255, 255);
-                    Color borderInner = isLight ? Color.FromArgb(229, 234, 241) : Color.FromArgb(20, 255, 255, 255);
+                    Color surface = isLight ? Color.FromArgb(255, 255, 255) : Color.FromArgb(19, 23, 32);
+                    Color borderOuter = isLight ? Color.FromArgb(214, 221, 232) : Color.FromArgb(34, 42, 56);
+                    Color borderInner = isLight ? Color.FromArgb(226, 232, 240) : Color.FromArgb(30, 37, 50);
                     Color textPrimary = isLight ? Color.FromArgb(17, 24, 39) : Color.FromArgb(236, 239, 244);
                     Color textSec = isLight ? Color.FromArgb(75, 85, 99) : Color.FromArgb(154, 165, 184);
-                    Color accent = isLight ? Color.FromArgb(198, 125, 14) : Color.FromArgb(229, 169, 60);
+                    Color textMuted = isLight ? Color.FromArgb(107, 114, 128) : Color.FromArgb(124, 136, 156);
+                    Color accent = isLight ? Color.FromArgb(179, 107, 0) : Color.FromArgb(229, 169, 60);
                     Color blue = isLight ? Color.FromArgb(29, 111, 226) : Color.FromArgb(88, 166, 255);
                     Color ok = isLight ? Color.FromArgb(13, 148, 98) : Color.FromArgb(52, 211, 153);
                     Color warn = isLight ? Color.FromArgb(184, 107, 0) : Color.FromArgb(245, 158, 11);
                     Color bad = isLight ? Color.FromArgb(220, 38, 38) : Color.FromArgb(248, 113, 113);
 
                     g.Clear(bg);
-                    if (isLight)
+                    using (GraphicsPath outerPath = CreateRoundedRectPath(20.5f, 20.5f, w - 41f, h - 41f, 10f))
                     {
-                        using (Brush bCard = new SolidBrush(cardBg))
+                        if (isLight)
                         {
-                            g.FillRectangle(bCard, 20.5f, 20.5f, w - 41f, h - 41f);
+                            using (Brush bOuterFill = new SolidBrush(Color.FromArgb(248, 250, 252)))
+                            {
+                                g.FillPath(bOuterFill, outerPath);
+                            }
+                        }
+                        using (Pen pOuter = new Pen(borderOuter, 1f))
+                        {
+                            g.DrawPath(pOuter, outerPath);
                         }
                     }
-                    using (Pen pOuter = new Pen(borderOuter, 1f))
-                    {
-                        g.DrawRectangle(pOuter, 20.5f, 20.5f, w - 41f, h - 41f);
-                    }
+
+                    const float margin = 56f;
+                    const float contentW = w - margin * 2f; // 1128px
 
                     using (FontFamily ff = ResolveCardFontFamily())
-                    using (Font fBrand = new Font(ff, 15f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (Font fBrand = new Font(ff, 14f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel))
                     using (Font fTitle = new Font(ff, 34f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (Font fSub = new Font(ff, 16f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
-                    using (Font fLabel = new Font(ff, 16f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
-                    using (Font fKpi = new Font(ff, 56f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (Font fSmall = new Font(ff, 15f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
-                    using (Font fStatusBold = new Font(ff, 16f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (Font fMapCode = new Font(ff, 15f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (Font fSub = new Font(ff, 15f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (Font fLabel = new Font(ff, 14f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (Font fSecHead = new Font(ff, 14f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (Font fKpi = new Font(ff, 52f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (Font fVal = new Font(ff, 15f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (Font fSmall = new Font(ff, 13f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (Font fStatus = new Font(ff, 15f, System.Drawing.FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (Brush bSurface = new SolidBrush(surface))
                     using (Brush bAccent = new SolidBrush(accent))
                     using (Brush bPrimary = new SolidBrush(textPrimary))
                     using (Brush bSec = new SolidBrush(textSec))
+                    using (Brush bMuted = new SolidBrush(textMuted))
                     using (Brush bBlue = new SolidBrush(blue))
                     using (Brush bOk = new SolidBrush(ok))
                     using (Brush bWarn = new SolidBrush(warn))
                     using (Brush bBad = new SolidBrush(bad))
                     using (Pen pDivider = new Pen(borderInner, 1f))
+                    using (Pen pCardBorder = new Pen(borderOuter, 1f))
                     using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+                    using (StringFormat sfClip = new StringFormat(StringFormat.GenericTypographic))
+                    using (StringFormat sfRight = new StringFormat(StringFormat.GenericTypographic))
                     {
                         sf.FormatFlags |= StringFormatFlags.NoWrap;
+                        sfClip.FormatFlags |= StringFormatFlags.NoWrap;
+                        sfClip.Trimming = StringTrimming.EllipsisCharacter;
+                        sfRight.FormatFlags |= StringFormatFlags.NoWrap;
+                        sfRight.Alignment = StringAlignment.Far;
+                        sfRight.Trimming = StringTrimming.EllipsisCharacter;
 
-                        g.DrawString("PWA STATS", fBrand, bAccent, 56f, 52f, sf);
-                        g.DrawString(MapZh(m.map_name), fTitle, bPrimary, 56f, 80f, sf);
+                        // Zone 1: Header
+                        DrawCardLogo(g, margin, 48f, 22f);
+                        g.DrawString("PWA STATS", fBrand, bAccent, margin + 30f, 51f, sf);
+
+                        string mapTitle = MapZh(m.map_name);
+                        g.DrawString(mapTitle, fTitle, bPrimary, margin, 80f, sf);
+                        if (!string.IsNullOrEmpty(m.map_name) && m.map_name != mapTitle)
+                        {
+                            SizeF titleSize = g.MeasureString(mapTitle, fTitle, 600, sf);
+                            g.DrawString(m.map_name, fMapCode, bMuted, margin + titleSize.Width + 12f, 96f, sf);
+                        }
 
                         List<string> subParts = new List<string>();
-                        if (!string.IsNullOrEmpty(m.map_name)) subParts.Add(m.map_name);
                         if (!string.IsNullOrEmpty(m.ended_at)) subParts.Add(m.ended_at.Length >= 16 ? m.ended_at.Substring(0, 16) : m.ended_at);
                         subParts.Add(FmtDur(m.valid_sec));
-                        string ml = ModeLabel(m.mode_tag);
+                        string ml = FormatModeWithSource(m);
                         if (!string.IsNullOrEmpty(ml)) subParts.Add(ml);
-                        g.DrawString(string.Join("  ·  ", subParts.ToArray()), fSub, bSec, 56f, 127f, sf);
+                        g.DrawString(string.Join("  ·  ", subParts.ToArray()), fSub, bSec, margin, 126f, sf);
 
-                        g.DrawLine(pDivider, 56f, 174f, w - 56f, 174f);
+                        // Top-right match status
+                        StatusInfo st = GetShortStatus(m);
+                        string statusLine;
+                        Brush statusBrush;
+                        if (st.Level != "ok")
+                        {
+                            statusLine = "状态：" + string.Join(" · ", st.All.Count > 0 ? st.All.ToArray() : new string[] { st.Text });
+                            statusBrush = st.Level == "bad" ? bBad : bWarn;
+                        }
+                        else
+                        {
+                            statusLine = "状态：正常";
+                            statusBrush = bOk;
+                        }
+                        g.DrawString(statusLine, fStatus, statusBrush, new RectangleF(margin + 460f, 92f, contentW - 460f, 26f), sfRight);
+
+                        // Zone 2: 4-Column KPI Surface Panel
+                        float kpiY = 166f;
+                        float kpiH = 152f;
+                        using (GraphicsPath kpiPath = CreateRoundedRectPath(margin, kpiY, contentW, kpiH, 8f))
+                        {
+                            g.FillPath(bSurface, kpiPath);
+                            g.DrawPath(pCardBorder, kpiPath);
+                        }
 
                         int? gapVal = (m.p1_fps > 0 && m.p01_fps_est.HasValue)
                             ? (int?)Math.Round(m.p1_fps - m.p01_fps_est.Value, 0, MidpointRounding.AwayFromZero)
@@ -5021,10 +5120,10 @@ namespace PWAStats
                         };
                         string[] kSubs = new string[]
                         {
-                            m.frame_avg_ms.HasValue ? (FmtNum(m.frame_avg_ms, 2) + " ms") : "",
-                            m.frame_p99_ms.HasValue ? (FmtNum(m.frame_p99_ms, 2) + " ms") : "",
+                            m.frame_avg_ms.HasValue ? ("帧时间 " + FmtNum(m.frame_avg_ms, 2) + " ms") : "",
+                            m.frame_p99_ms.HasValue ? ("慢帧线 " + FmtNum(m.frame_p99_ms, 2) + " ms") : "",
                             gapVal.HasValue ? (gapVal.Value > 0 ? ("较 1% Low 低 " + gapVal.Value.ToString(Inv)) : ("较 1% Low 高 " + Math.Abs(gapVal.Value).ToString(Inv))) : "",
-                            m.ping_p50.HasValue ? string.Format(Inv, "丢包 {0:F2}%  ·  稳定率 {1}%", maxDrop, FmtNum(m.dl_jitter_lt1_pct, 1)) : "本地对局"
+                            m.ping_p50.HasValue ? string.Format(Inv, "丢包 {0:F2}% · 稳定率 {1}%", maxDrop, FmtNum(m.dl_jitter_lt1_pct, 1)) : "本地对局"
                         };
                         Brush[] kBrushes = new Brush[]
                         {
@@ -5034,80 +5133,113 @@ namespace PWAStats
                             bPrimary
                         };
 
-                        float colW = (w - 112f) / 4f;
+                        float col4W = contentW / 4f; // 282px
                         for (int idx = 0; idx < 4; idx++)
                         {
-                            float x = 56f + idx * colW;
+                            float cx = margin + idx * col4W;
                             if (idx > 0)
                             {
-                                g.DrawLine(pDivider, x - 16f, 206f, x - 16f, 336f);
+                                g.DrawLine(pDivider, cx, kpiY + 18f, cx, kpiY + kpiH - 18f);
                             }
-                            g.DrawString(kLabels[idx], fLabel, bSec, x, 208f, sf);
-                            g.DrawString(kVals[idx], fKpi, kBrushes[idx], x, 236f, sf);
-                            g.DrawString(kSubs[idx], fSmall, bSec, x, 310f, sf);
+                            float tx = cx + 24f;
+                            float tw = col4W - 36f;
+                            g.DrawString(kLabels[idx], fLabel, bSec, new RectangleF(tx, kpiY + 22f, tw, 22f), sfClip);
+                            g.DrawString(kVals[idx], fKpi, kBrushes[idx], new RectangleF(tx, kpiY + 46f, tw, 62f), sfClip);
+                            g.DrawString(kSubs[idx], fSmall, bMuted, new RectangleF(tx, kpiY + 114f, tw, 22f), sfClip);
                         }
 
-                        g.DrawLine(pDivider, 56f, 366f, w - 56f, 366f);
+                        // Zone 3: 3-Column Match Details Row (exact 3-col grid)
+                        float col3Gap = 24f;
+                        float col3W = (contentW - col3Gap * 2f) / 3f; // 360px
+                        float z3Y = 344f;
 
                         string resText = (m.res_w.HasValue && m.res_h.HasValue)
                             ? string.Format(Inv, "{0}×{1} {2}", m.res_w.Value, m.res_h.Value, m.msaa ?? "").Trim()
                             : "-";
-                        string[] specs = new string[]
-                        {
-                            "显卡：" + (string.IsNullOrEmpty(m.gpu_name) ? "-" : m.gpu_name),
-                            "分辨率：" + resText,
-                            "显示模式：" + FmtDisplayModeSimple(m.swapchain_mode),
-                            "显卡驱动：" + (string.IsNullOrEmpty(m.driver_ver) ? "-" : m.driver_ver)
-                        };
+                        string screenSummary = resText + " · " + FmtDisplayModeSimple(m.swapchain_mode);
+                        string netDetail = m.ping_p50.HasValue
+                            ? string.Format(Inv, "通常 {0} / 峰值 {1} ms · 上传丢包 {2:F2}%",
+                                m.ping_p50.Value,
+                                m.ping_p98.HasValue ? m.ping_p98.Value : (m.ping_p95.HasValue ? m.ping_p95.Value : m.ping_p50.Value),
+                                m.ul_drop_pct ?? 0.0)
+                            : "无联机网络记录";
+                        string presDrv = string.Format(Inv, "{0} ms · 驱动 {1}",
+                            m.present_1s50_ms.HasValue ? FmtNum(m.present_1s50_ms, 2) : "-",
+                            string.IsNullOrEmpty(m.driver_ver) ? "-" : m.driver_ver);
 
-                        for (int i = 0; i < specs.Length; i++)
+                        string[] z3Keys;
+                        string[] z3Vals;
+                        if (showHost)
                         {
-                            int col = i % 2;
-                            int row = i / 2;
-                            g.DrawString(specs[i], fSmall, bSec, 56f + col * 520f, 392f + row * 30f, sf);
-                        }
-
-                        StatusInfo st = GetShortStatus(m);
-                        string statusLine;
-                        Brush statusBrush;
-                        Font statusFont;
-                        if (st.Level != "ok")
-                        {
-                            statusLine = "状态：" + string.Join("  ·  ", st.All.Count > 0 ? st.All.ToArray() : new string[] { st.Text });
-                            statusBrush = st.Level == "bad" ? bBad : bWarn;
-                            statusFont = fStatusBold;
+                            z3Keys = new string[] { "画面", "网络详情", "显卡提交 / 驱动" };
+                            z3Vals = new string[] { screenSummary, netDetail, presDrv };
                         }
                         else
                         {
-                            statusLine = "状态：正常";
-                            statusBrush = bOk;
-                            statusFont = fSmall;
-                        }
-                        g.DrawString(statusLine, statusFont, statusBrush, 56f, 472f, sf);
-
-                        if (hw != null && IsRecentMatch(m))
-                        {
-                            string sig = hw.BuildSignatureLine();
-                            if (!string.IsNullOrEmpty(sig))
+                            z3Keys = new string[] { "本局显卡", "画面", "网络与提交" };
+                            z3Vals = new string[]
                             {
-                                SizeF stSize = g.MeasureString(statusLine, statusFont, 600, sf);
-                                float leftLimit = 56f + stSize.Width + 24f;
-                                float rightEdge = w - 56f;
-                                float availW = rightEdge - leftLimit;
-                                if (availW > 180f)
-                                {
-                                    using (Font fSig = new Font(ff, 13f, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel))
-                                    using (StringFormat sfRight = new StringFormat(StringFormat.GenericTypographic))
-                                    {
-                                        sfRight.Alignment = StringAlignment.Far;
-                                        sfRight.Trimming = StringTrimming.EllipsisCharacter;
-                                        sfRight.FormatFlags |= StringFormatFlags.NoWrap;
-                                        RectangleF sigRect = new RectangleF(leftLimit, 474f, availW, 24f);
-                                        g.DrawString("当前主机：" + sig, fSig, bSec, sigRect, sfRight);
-                                    }
-                                }
+                                (string.IsNullOrEmpty(m.gpu_name) ? "-" : m.gpu_name) + (string.IsNullOrEmpty(m.driver_ver) ? "" : (" · " + m.driver_ver)),
+                                screenSummary,
+                                "显卡提交 " + (m.present_1s50_ms.HasValue ? (FmtNum(m.present_1s50_ms, 2) + " ms") : "-") + (m.ping_p50.HasValue ? string.Format(Inv, " · 上传丢包 {0:F2}%", m.ul_drop_pct ?? 0.0) : "")
+                            };
+                        }
+
+                        for (int c = 0; c < 3; c++)
+                        {
+                            float cx = margin + c * (col3W + col3Gap);
+                            g.DrawString(z3Keys[c], fSmall, bMuted, new RectangleF(cx, z3Y, col3W, 20f), sfClip);
+                            g.DrawString(z3Vals[c], fVal, bPrimary, new RectangleF(cx, z3Y + 24f, col3W, 24f), sfClip);
+                        }
+
+                        // Zone 4: 3x2 Current Host Grid (only for recent matches)
+                        if (showHost)
+                        {
+                            float z4Top = 420f;
+                            g.DrawLine(pDivider, margin, z4Top, w - margin, z4Top);
+
+                            g.DrawString("当前主机", fSecHead, bSec, margin, z4Top + 18f, sf);
+                            g.DrawString("仅表示本机当前配置（非历史局快照）", fSmall, bMuted, new RectangleF(margin + 200f, z4Top + 19f, contentW - 200f, 20f), sfRight);
+
+                            string gpuNow = !string.IsNullOrEmpty(hw.gpu_name) ? hw.gpu_name : (string.IsNullOrEmpty(m.gpu_name) ? "-" : m.gpu_name);
+                            string boardVal = !string.IsNullOrEmpty(hw.board_short) ? hw.board_short : (string.IsNullOrEmpty(hw.board_summary) ? "-" : hw.board_summary);
+                            if (!string.IsNullOrEmpty(hw.bios_version))
+                            {
+                                boardVal = boardVal + " · BIOS " + hw.bios_version;
+                            }
+
+                            string[] hKeys = new string[] { "处理器", "显卡", "内存", "主板", "系统", "显示器" };
+                            string[] hVals = new string[]
+                            {
+                                string.IsNullOrEmpty(hw.cpu_short) ? "-" : hw.cpu_short,
+                                gpuNow,
+                                string.IsNullOrEmpty(hw.ram_full) ? "-" : hw.ram_full,
+                                boardVal,
+                                string.IsNullOrEmpty(hw.os_full) ? "-" : hw.os_full,
+                                string.IsNullOrEmpty(hw.monitor_full) ? "-" : hw.monitor_full
+                            };
+
+                            for (int i = 0; i < 6; i++)
+                            {
+                                int row = i / 3;
+                                int col = i % 3;
+                                float cx = margin + col * (col3W + col3Gap);
+                                float cy = z4Top + 52f + row * 68f;
+                                g.DrawString(hKeys[i], fSmall, bMuted, new RectangleF(cx, cy, col3W, 20f), sfClip);
+                                g.DrawString(hVals[i], fVal, bPrimary, new RectangleF(cx, cy + 22f, col3W, 24f), sfClip);
                             }
                         }
+
+                        // Footer
+                        float footLineY = h - 72f;
+                        g.DrawLine(pDivider, margin, footLineY, w - margin, footLineY);
+
+                        string leftFoot = string.Format(Inv, "最差 5% 秒尖峰 {0} FPS ({1} ms)  ·  有效帧 {2:N0}",
+                            FmtNum(m.spike_p95_fps, 0),
+                            FmtNum(m.frame_1s95_ms, 2),
+                            m.total_frames);
+                        g.DrawString(leftFoot, fSmall, bMuted, new RectangleF(margin, footLineY + 18f, contentW - 240f, 22f), sfClip);
+                        g.DrawString("PWA Stats · 本地日志零侵入统计", fSmall, bMuted, new RectangleF(margin + contentW - 260f, footLineY + 18f, 260f, 22f), sfRight);
                     }
                 }
 
