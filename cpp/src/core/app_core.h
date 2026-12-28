@@ -1,6 +1,7 @@
 #pragma once
 #include "store.h"
 #include "hardware.h"
+#include "presentation.h"
 #include <mutex>
 #include <optional>
 #include <string>
@@ -24,6 +25,7 @@ public:
     bool ClearConsoleLog(std::string& errOut);
     std::optional<Milestone> AcceptHardwareChangeAsMilestone();
     void DismissHardwareChange();
+    AiPromptContext BuildAiPromptContext(const MatchRecord& m);
 
 private:
     void InitHardwareFingerprint();

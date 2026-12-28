@@ -86,7 +86,7 @@ public:
     void StartBackgroundSync(bool force, bool showToastOnDone);
 
     // Data refresh helpers
-    void ReloadAllData();
+    void ReloadAllData(bool preserveSelection = false);
     void LoadReportData(const std::optional<int>& matchId);
     void SyncTrendFilters(const std::string& changedField);
     void LoadTrendsData();
@@ -178,6 +178,7 @@ private:
     bool isHandCursor_ = false;
     bool trackingLeave_ = false;
     bool matchesLoaded_ = false;
+    bool inNativeDialog_ = false;
     float mouseX_ = 0.0f, mouseY_ = 0.0f;
     std::optional<OpenDropdown> dropdown_;
     std::string toastMsg_;

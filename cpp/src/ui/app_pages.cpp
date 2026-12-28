@@ -207,10 +207,11 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
     }, "复制简洁的 3–4 行纯文本战报");
     DrawButton(gfx, p, D2D1::RectF(x0 + 260.0f, y, x0 + 376.0f, y + 32.0f), "btn_copy_ai", "复制给 AI 分析", false, [this]() {
         if (currentMatch_) {
-            CopyToClipboard(MatchPresentation::BuildAiPrompt(*currentMatch_, &core_.hardware));
+            AiPromptContext ctx = core_.BuildAiPromptContext(*currentMatch_);
+            CopyToClipboard(MatchPresentation::BuildAiPrompt(*currentMatch_, &core_.hardware, &ctx));
             ShowToast("已复制 AI 分析提示词");
         }
-    }, "复制本局完整性能与网络数据给 AI 排障");
+    }, "复制本局完整性能、同图基线与排障协议给 AI 分析");
     y += 48.0f;
 
     // Collapsible Pro Details

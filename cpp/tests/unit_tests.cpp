@@ -221,6 +221,66 @@ int main() {
         }
     }
 
+    // T1.7 Share card default filename formatting & sanitization
+    {
+        MatchRecord m1;
+        m1.ended_at = "2026-12-27 19:53:42";
+        m1.map_name = "de_dust2";
+        m1.avg_fps = 693.4;
+        std::string fn1 = MatchPresentation::BuildShareCardFileName(m1);
+
+        MatchRecord m2;
+        m2.ended_at = "";
+        m2.map_name = "custom:map/bad*?name";
+        m2.avg_fps = 0;
+        std::string fn2 = MatchPresentation::BuildShareCardFileName(m2);
+        bool noBad = fn2.find(':') == std::string::npos && fn2.find('/') == std::string::npos &&
+                     fn2.find('*') == std::string::npos && fn2.find('?') == std::string::npos;
+        Check(fn1 == "CS2Log_20261227_1953_炙热沙城II_693fps.png" && noBad && fn2 == "CS2Log_custommapbadname.png",
+              "T1.7_ShareCardFileName", fn1 + " | " + fn2);
+    }
+
+    // T1.8 AI diagnostic prompt structure, guardrails, baseline, low pagefile & offline handling
+    {
+        MatchRecord m;
+        m.ended_at = "2026-12-27 11:36:00";
+        m.map_name = "de_dust2";
+        m.mode_tag = "short_online";
+        m.source_tag = "pwa";
+        m.valid_sec = 221;
+        m.avg_fps = 675.0;
+        m.p1_fps = 417.0;
+        m.p01_fps_est = 244.0;
+        m.present_1s50_ms = 2.85;
+        m.pagefile_free_mb = 2800;
+        m.ping_p50 = 16;
+        m.ul_drop_pct = 1.59;
+        AiPromptContext ctx;
+        ctx.baseline_count = 12;
+        ctx.baseline_label = "炙热沙城 II 近 30 天同类型基线";
+        ctx.base_avg_fps = 660.0;
+        ctx.base_p1_fps = 410.0;
+        ctx.base_p01_fps = 365.0;
+        ctx.base_present_1s50_ms = 0.72;
+        ctx.recent_milestones.push_back("2026-12-27 20:47 换9800x3d（硬件）");
+        std::string pr = MatchPresentation::BuildAiPrompt(m, nullptr, &ctx);
+        bool okPr = pr.find("只读采集命令") != std::string::npos &&
+                    pr.find("严禁将子项耗时相加") != std::string::npos &&
+                    pr.find("Present_RenderDevice 1s max P50 = 2.85 ms") != std::string::npos &&
+                    pr.find("pagefile_free = 2800 MB") != std::string::npos &&
+                    pr.find("同图历史基线与近期变更") != std::string::npos &&
+                    pr.find("量化验收标准") != std::string::npos;
+
+        MatchRecord mOff;
+        mOff.mode_tag = "offline";
+        mOff.map_name = "de_dust2";
+        mOff.avg_fps = 780.0;
+        mOff.p1_fps = 350.0;
+        std::string prOff = MatchPresentation::BuildAiPrompt(mOff, nullptr, nullptr);
+        bool okOff = prOff.find("## 双向网络统计") == std::string::npos && prOff.find("离线本地对局") != std::string::npos;
+        Check(okPr && okOff, "T1.8_AiPrompt_Quality", "online_ok=" + std::to_string(okPr) + " offline_ok=" + std::to_string(okOff));
+    }
+
     fs::remove_all(fs::path(Utf8ToWide(testDir)));
     std::printf("\nSUMMARY: %s (fails=%d)\n", g_fails == 0 ? "ALL PASS" : "FAILED", g_fails);
     return g_fails == 0 ? 0 : 1;

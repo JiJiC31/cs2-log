@@ -251,4 +251,38 @@ bool AppCore::ClearConsoleLog(std::string& errOut) {
     return true;
 }
 
+AiPromptContext AppCore::BuildAiPromptContext(const MatchRecord& m) {
+    AiPromptContext ctx;
+    // Compute same-map recent 30-day baseline (excluding current match)
+    std::string modeFilter = (m.mode_tag == "offline") ? "offline" : "online";
+    auto peers = store.GetTrends(m.steam_id, m.map_name, modeFilter, true, 30);
+    double sumAvg = 0, sumP1 = 0, sumP01 = 0, sumPres = 0;
+    int nAvg = 0, nP1 = 0, nP01 = 0, nPres = 0;
+    for (const auto& pm : peers) {
+        if (pm.id == m.id) continue;
+        if (pm.avg_fps > 0) { sumAvg += pm.avg_fps; nAvg++; }
+        if (pm.p1_fps > 0) { sumP1 += pm.p1_fps; nP1++; }
+        if (pm.p01_fps_est && *pm.p01_fps_est > 0) { sumP01 += *pm.p01_fps_est; nP01++; }
+        if (pm.present_1s50_ms && *pm.present_1s50_ms > 0) { sumPres += *pm.present_1s50_ms; nPres++; }
+    }
+    ctx.baseline_count = nAvg;
+    ctx.baseline_label = MatchPresentation::MapZh(m.map_name) + " 近 30 天同类型基线";
+    if (nAvg > 0) ctx.base_avg_fps = sumAvg / nAvg;
+    if (nP1 > 0) ctx.base_p1_fps = sumP1 / nP1;
+    if (nP01 > 0) ctx.base_p01_fps = sumP01 / nP01;
+    if (nPres > 0) ctx.base_present_1s50_ms = sumPres / nPres;
+
+    auto msList = store.ListMilestones();
+    int added = 0;
+    for (const auto& ms : msList) {
+        std::string item = MatchPresentation::FmtMilestoneTime(ms.event_date);
+        if (item.size() > 16) item = item.substr(0, 16);
+        item += " " + ms.title;
+        if (!ms.category.empty()) item += "（" + ms.category + "）";
+        ctx.recent_milestones.push_back(std::move(item));
+        if (++added >= 3) break;
+    }
+    return ctx;
+}
+
 } // namespace cs2log

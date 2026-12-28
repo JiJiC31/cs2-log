@@ -237,6 +237,40 @@ std::string MatchPresentation::GetPlainAlertLine(const MatchRecord& m) {
     return Join(parts, "；");
 }
 
+std::string MatchPresentation::BuildShareCardFileName(const MatchRecord& m) {
+    // Timestamp from match ended_at ("YYYY-MM-DD HH:MM:SS" -> "YYYYMMDD_HHMM")
+    std::string ts;
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0;
+    if (m.ended_at.size() >= 16 &&
+        std::sscanf(m.ended_at.c_str(), "%d-%d-%d %d:%d", &y, &mo, &d, &h, &mi) == 5 &&
+        y >= 2000 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%04d%02d%02d_%02d%02d", y, mo, d, h, mi);
+        ts = buf;
+    }
+
+    // Human-readable map name, stripped of spaces and Windows-forbidden filename characters
+    std::string mapPart = m.map_name.empty() ? "match" : MapZh(m.map_name);
+    std::string safeMap;
+    safeMap.reserve(mapPart.size());
+    for (unsigned char c : mapPart) {
+        if (c == ' ' || c == '\t') continue;
+        if (c < 0x20 || c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+            continue;
+        }
+        safeMap.push_back((char)c);
+    }
+    if (safeMap.empty()) safeMap = "match";
+
+    std::string out = "CS2Log";
+    if (!ts.empty()) out += "_" + ts;
+    out += "_" + safeMap;
+    if (std::isfinite(m.avg_fps) && m.avg_fps >= 1.0) {
+        out += "_" + std::to_string((int)std::llround(m.avg_fps)) + "fps";
+    }
+    return out + ".png";
+}
+
 std::string MatchPresentation::BuildShortTextSummary(const MatchRecord& m, const HardwareInfo* hw) {
     std::vector<std::string> head;
     head.push_back(MapZh(m.map_name));
@@ -263,111 +297,160 @@ std::string MatchPresentation::BuildShortTextSummary(const MatchRecord& m, const
     return Join(lines, "\r\n");
 }
 
-std::string MatchPresentation::BuildAiPrompt(const MatchRecord& m, const HardwareInfo* hw) {
+std::string MatchPresentation::BuildAiPrompt(const MatchRecord& m, const HardwareInfo* hw, const AiPromptContext* ctx) {
     std::optional<int> gap;
     if (m.p1_fps > 0 && m.p01_fps_est) gap = (int)std::llround(m.p1_fps - *m.p01_fps_est);
     double dlDrop = m.dl_drop_pct.value_or(0.0);
     double ulDrop = m.ul_drop_pct.value_or(0.0);
     double dlOoo = m.dl_ooo_pct.value_or(0.0);
+    bool isOffline = (ToLower(m.mode_tag) == "offline" || !m.ping_p50.has_value());
+    std::string src = ToLower(m.source_tag);
 
-    std::vector<std::string> issues, checks;
+    // Find top non-FrameTotal/non-ClientRendering VProf bottleneck by 1s max P50
+    const VProfDetail* topSpikeSub = nullptr;
+    for (const auto& d : m.vprof_details) {
+        if (d.metric_name == "FrameTotal" || d.metric_name == "Client Rendering") continue;
+        if (!topSpikeSub || d.max1s_p50_ms > topSpikeSub->max1s_p50_ms) topSpikeSub = &d;
+    }
+
+    std::vector<std::string> issues, hints;
     if (m.present_1s50_ms && *m.present_1s50_ms >= 1.2) {
-        issues.push_back("显卡画面提交耗时偏高（Present_RenderDevice 1s max P50 = " + FmtNum(*m.present_1s50_ms, 2) + " ms，正常应 < 1.0 ms）");
-        checks.push_back("1. 优先排查是否存在每秒 1 次轮询硬件传感器的后台程序（如游戏加加 HwMonitor64.exe、MSI Afterburner/RTSS 传感器监控、AIDA64、主板 RGB 控制软件等）在抢占显卡驱动锁或 SMBus。");
-        checks.push_back("2. 检查游戏内悬浮窗/录屏覆盖层（AMD DVR、GeForce Overlay、Steam/完美悬浮窗、Discord Overlay）以及显卡驱动版本和全屏优化/MPO 状态。");
-        checks.push_back("3. 如你在我本机有命令权限，请做 100ms 间隔进程突发采样或短暂关闭疑似监控进程，再对比下一局日志的 Present_RenderDevice 1s max P50 验证是否降回 1.0 ms 以内。");
+        issues.push_back("显卡画面提交偏慢：Present_RenderDevice 1s max P50 = " + FmtNum(*m.present_1s50_ms, 2) + " ms（健康基线 < 1.0 ms）");
+        hints.push_back("- Present_RenderDevice 1s max P50 异常抬高通常指向 1 Hz 传感器轮询或覆盖层抢占 GPU/SMBus 锁（常见嫌疑：游戏加加 HwMonitor64、Afterburner/RTSS 传感器轮询、AIDA64/HWiNFO、主板 RGB/风扇控制套件、AMD/NVIDIA/Steam/Discord 悬浮窗，以及副屏硬件加速窗口或 MPO/全屏优化状态）。");
     }
-    if (gap && *gap >= 80 && !(m.present_1s50_ms && *m.present_1s50_ms >= 1.2)) {
-        issues.push_back("0.1% Low 明显低于 1% Low（1% Low " + FmtNum(m.p1_fps, 0) + " vs 0.1% Low " + FmtNum(m.p01_fps_est, 0) + "，落差 " + std::to_string(*gap) + " 帧）");
-        checks.push_back("1. 对照下方 VProf 子系统拆解表，定位哪一项的 1s max P50 / P95 异常抬高（渲染、游戏逻辑、UI 还是磁盘读取）。");
-        checks.push_back("2. 检查后台周期性进程抢占、CPU 电源计划/核心调度、显卡着色器缓存、虚拟内存或磁盘占用尖峰。");
+    if (gap && *gap >= 80) {
+        std::string gLine = "0.1% Low 落差明显：1% Low " + FmtNum(m.p1_fps, 0) + " vs 0.1% Low " + FmtNum(m.p01_fps_est, 0) + "（落差 -" + std::to_string(*gap) + " FPS）";
+        if (topSpikeSub && topSpikeSub->max1s_p50_ms >= 1.0) {
+            gLine += "，子项中 " + topSpikeSub->metric_name + " 1s max P50 最高（" + FmtNum(topSpikeSub->max1s_p50_ms, 2) + " ms）";
+        }
+        issues.push_back(gLine);
+        if (!(m.present_1s50_ms && *m.present_1s50_ms >= 1.2)) {
+            hints.push_back("- Present 正常但 0.1% Low 掉帧时，优先按 VProf 最高耗时子项追查：Client Simulation / Frame Boundary 偏高查 CPU 调度（X3D 核心停放/电源计划/温控降频/USB 中断抢占 CPU0）；FileSystem 偏高查磁盘 I/O 或着色器缓存；PanoramaUI/HUD 偏高查游戏内界面或后台覆盖层。");
+        }
     }
-    if (ulDrop >= 0.5) {
-        issues.push_back("上传方向（本机→服务器）丢包 " + FmtNum(ulDrop, 2) + "%");
-        checks.push_back("1. 上传丢包通常来自本机宽带上行或本地网卡/路由器侧：检查是否有后台上传占用（云盘同步、P2P/BT、视频上传）、Wi-Fi 干扰或路由器上行拥塞（Bufferbloat）。");
-        checks.push_back("2. 检查网卡节能（EEE）、流控（Flow Control）、中断节流及加速器/代理的上行链路。");
+    if (m.pagefile_free_mb && *m.pagefile_free_mb < 4096) {
+        issues.push_back("启动时可用虚拟提交空间偏紧：pagefile_free = " + std::to_string(*m.pagefile_free_mb) + " MB（CS2 单进程提交常需 14–15 GB，易在多开时触发页面回收抖动）");
+        hints.push_back("- 检查系统固定分页文件大小是否过小（如仅 4096 MB）或存在高提交后台进程。");
     }
-    if (dlDrop >= 0.5 || dlOoo >= 2.0 || (m.dl_jitter_lt1_pct && *m.dl_jitter_lt1_pct < 95.0)) {
+    if (!isOffline && ulDrop >= 0.5) {
+        issues.push_back("上传丢包（本机→服务器）：" + FmtNum(ulDrop, 2) + "%");
+        hints.push_back("- 上行丢包优先查本机侧与路由器上行：后台云盘/P2P 上传、Wi-Fi 干扰、路由器上行拥塞（Bufferbloat）、网卡节能（EEE）/流控（Flow Control）/TUN 代理 MTU。");
+    }
+    if (!isOffline && (dlDrop >= 0.5 || dlOoo >= 2.0 || (m.dl_jitter_lt1_pct && *m.dl_jitter_lt1_pct < 95.0))) {
         std::vector<std::string> nd;
         if (dlDrop >= 0.5) nd.push_back("下载丢包 " + FmtNum(dlDrop, 2) + "%");
         if (dlOoo >= 2.0) nd.push_back("下载乱序 " + FmtNum(dlOoo, 2) + "%");
-        if (m.dl_jitter_lt1_pct && *m.dl_jitter_lt1_pct < 95.0) nd.push_back("<1ms 抖动占比仅 " + FmtNum(*m.dl_jitter_lt1_pct, 1) + "%");
-        issues.push_back("下载/线路网络异常（" + Join(nd, "，") + "）");
-        checks.push_back("1. 检查本机到服务器 " + (m.server_ip.empty() ? std::string("(见下方)") : m.server_ip) + " 的路由跳数、延迟抖动和丢包（可用 ping / pathping / mtr 实测）。");
-        checks.push_back("2. 排查是否使用 Wi-Fi、双网卡/虚拟网卡冲突、加速器节点拥堵或运营商跨网路由乱序。");
+        if (m.dl_jitter_lt1_pct && *m.dl_jitter_lt1_pct < 95.0) nd.push_back("<1ms 抖动稳定率仅 " + FmtNum(*m.dl_jitter_lt1_pct, 1) + "%");
+        issues.push_back("下载/线路网络异常：" + Join(nd, "，"));
+        if (src == "sdr") {
+            hints.push_back("- 本局经 Valve SDR 中继（" + (m.sdr_dc.empty() ? m.server_ip : m.sdr_dc) + "），乱序/抖动优先区分本地网卡与到中继节点的跨网路由。");
+        } else {
+            hints.push_back("- 对服务器 " + (m.server_ip.empty() ? std::string("目标 IP") : m.server_ip) + " 做路由与丢包核实（ping / pathping），排查 Wi-Fi、虚拟网卡冲突或跨网/加速器节点拥塞。");
+        }
     }
     if (issues.empty()) {
-        issues.push_back("本局帧数与网络指标整体正常，帮我复核是否还有进一步降低延迟或提升稳定性的空间。");
-        checks.push_back("请先基于下方实测数据确认无瓶颈，再给少量有实测依据的检查项，不要推荐玄学优化或盲目修改游戏画质。");
+        issues.push_back("本局帧数与网络指标均在健康范围内，请复核是否存在可观测的次要瓶颈或回归趋势（如无明显问题请直说“当前已很健康，无需折腾”）。");
     }
 
     auto vlist = m.vprof_details;
     std::sort(vlist.begin(), vlist.end(), [](const VProfDetail& a, const VProfDetail& b) {
-        if (a.avg_ms != b.avg_ms) return a.avg_ms > b.avg_ms;
-        return a.metric_name < b.metric_name;
+        if (a.max1s_p50_ms != b.max1s_p50_ms) return a.max1s_p50_ms > b.max1s_p50_ms;
+        return a.avg_ms > b.avg_ms;
     });
     std::vector<std::string> vrows;
-    for (const auto& r : vlist) {
+    int vCap = std::min<int>(12, (int)vlist.size());
+    for (int i = 0; i < vCap; i++) {
+        const auto& r = vlist[(size_t)i];
         vrows.push_back("| " + r.metric_name + " (" + VprofZh(r.metric_name) + ") | " + FmtNum(r.avg_ms, 2) + " | " +
                         FmtNum(r.p99_ms, 2) + " | " + FmtNum(r.max1s_p50_ms, 2) + " | " + FmtNum(r.max1s_p95_ms, 2) + " |");
     }
 
-    std::string resStr = (m.res_w && m.res_h) ? (std::to_string(*m.res_w) + "x" + std::to_string(*m.res_h) + " " + m.msaa) : "-";
-    std::string gapDesc = gap ? ("，较 1% Low 差 " + (*gap > 0 ? ("-" + std::to_string(*gap)) : ("+" + std::to_string(std::abs(*gap)))) + " 帧") : "";
-    std::string src = ToLower(m.source_tag);
-    std::string srcDesc = src == "pwa" ? "CS2（完美世界竞技平台）" : (src == "sdr" ? "CS2（官方匹配 / SDR）" : "CS2");
+    std::string resStr = (m.res_w && m.res_h) ? (std::to_string(*m.res_w) + "x" + std::to_string(*m.res_h) + (m.msaa.empty() ? "" : (" " + m.msaa))) : "-";
+    std::string gapDesc = gap ? ("，较 1% Low " + (*gap > 0 ? ("低 " + std::to_string(*gap)) : ("高 " + std::to_string(std::abs(*gap)))) + " FPS") : "";
+    std::string srcDesc = src == "pwa" ? "CS2（完美世界竞技平台）" : (src == "sdr" ? "CS2（Steam 官匹 / SDR）" : "CS2");
 
     std::vector<std::string> lines;
-    lines.push_back("请帮我分析这局 " + srcDesc + " 的性能与网络日志数据，直接定位最可能的原因并给出可验证的排查步骤（不要给空泛建议，不要盲目建议重装系统或修改我游戏内分辨率/画质设置）。");
+    lines.push_back("请作为 Windows 游戏性能与网络排障工程师，基于以下实测日志诊断这局 " + srcDesc + " 的表现。");
     lines.push_back("");
-    lines.push_back("## 本局发现的问题");
+    lines.push_back("## 执行与口径约束（必读）");
+    lines.push_back("1. 执行模式：若你具备本机命令行权限，请先执行**只读采集命令**核实假设，未经我确认不得修改任何系统/驱动/注册表设置；若你仅能对话，请给出可直接复制执行的 PowerShell 只读命令与判读标准。");
+    lines.push_back("2. 指标口径：VProf 各子项存在多线程并行，**严禁将子项耗时相加等于 FrameTotal**；`0.1% Low` 由 CS2 日志每 1 秒最慢帧中位数（`1s max P50`）换算，专抓 1 Hz 周期微卡顿，若遇菜单限帧或扎堆掉帧，数值略高于 `1% Low` 属正常统计特性。");
+    lines.push_back("3. 禁止项：禁止推荐玄学优化、盲目改动我的游戏内分辨率/画质、关闭安全防护、安装第三方优化/监控软件或重装系统；每条结论必须绑定具体日志指标。");
+    lines.push_back("");
+    lines.push_back("## 自动初筛异常");
     for (const auto& x : issues) lines.push_back("- " + x);
-    lines.push_back("");
-    lines.push_back("## 对局与环境信息");
-    lines.push_back("- 时间：" + (m.ended_at.empty() ? "-" : m.ended_at) + " | 地图：" + MapZh(m.map_name) + " (" + (m.map_name.empty() ? "-" : m.map_name) + ") | 时长：" + FmtDur(m.valid_sec) + " (" + ModeLabel(m.mode_tag) + ")");
-    lines.push_back("- 有效帧数：" + std::to_string(m.total_frames) + "（排除菜单/加载帧 " + std::to_string(m.excluded_frames) + "）");
-    lines.push_back("- 显卡与驱动：" + (m.gpu_name.empty() ? "-" : m.gpu_name) + " / " + (m.driver_ver.empty() ? "-" : m.driver_ver));
-    lines.push_back("- 分辨率与抗锯齿：" + resStr);
-    lines.push_back("- DX11 显示交换链：" + (m.swapchain_mode.empty() ? "-" : m.swapchain_mode));
-    lines.push_back("- 启动时可用虚拟内存：" + (m.pagefile_free_mb ? (std::to_string(*m.pagefile_free_mb) + " MB") : "-"));
-    lines.push_back("- 启动项：" + (m.cmdline.empty() ? "-" : m.cmdline));
-    if (hw) {
-        lines.push_back("");
-        lines.push_back("## 当前主机配置（供参考，非历史局快照）");
-        if (!hw->cpu_full.empty() || !hw->cpu_short.empty()) lines.push_back("- 处理器：" + (!hw->cpu_full.empty() ? hw->cpu_full : hw->cpu_short));
-        if (!hw->gpu_name.empty()) lines.push_back("- 显卡：" + hw->gpu_name);
-        if (!hw->board_summary.empty() || !hw->bios_summary.empty())
-            lines.push_back("- 主板与 BIOS：" + (hw->board_summary.empty() ? "-" : hw->board_summary) + " / BIOS " + (hw->bios_summary.empty() ? "-" : hw->bios_summary));
-        if (!hw->ram_full.empty()) {
-            std::string ml = "- 内存：" + hw->ram_full;
-            if (!hw->ram_part.empty()) ml += "（模组 " + hw->ram_part + "）";
-            lines.push_back(ml);
-        }
-        if (!hw->os_full.empty()) lines.push_back("- 操作系统：" + hw->os_full);
-        if (!hw->monitor_full.empty()) lines.push_back("- 主显示器：" + hw->monitor_full);
+    if (!hints.empty()) {
+        for (const auto& h : hints) lines.push_back(h);
     }
+
+    if (ctx && (ctx->baseline_count >= 2 || !ctx->recent_milestones.empty())) {
+        lines.push_back("");
+        lines.push_back("## 同图历史基线与近期变更");
+        if (ctx->baseline_count >= 2) {
+            std::string bl = "- " + ctx->baseline_label + "（" + std::to_string(ctx->baseline_count) + " 局均值）：平均帧 " +
+                             FmtNum(ctx->base_avg_fps, 0) + " | 1% Low " + FmtNum(ctx->base_p1_fps, 0) +
+                             " | 0.1% Low " + FmtNum(ctx->base_p01_fps, 0);
+            if (ctx->base_present_1s50_ms) bl += " | Present 1s max P50 " + FmtNum(*ctx->base_present_1s50_ms, 2) + " ms";
+            lines.push_back(bl);
+        }
+        if (!ctx->recent_milestones.empty()) {
+            lines.push_back("- 近期变更节点：" + Join(ctx->recent_milestones, "；"));
+        }
+    }
+
     lines.push_back("");
-    lines.push_back("## 核心帧数指标");
-    lines.push_back("- 平均帧 (Avg FPS)：" + FmtNum(m.avg_fps, 1) + "（平均帧时间 " + FmtNum(m.frame_avg_ms, 2) + " ms）");
-    lines.push_back("- 1% Low (P1 FPS)：" + FmtNum(m.p1_fps, 1) + "（P99 帧时间 " + FmtNum(m.frame_p99_ms, 2) + " ms）");
-    lines.push_back("- 0.1% Low（按日志 1s max P50 换算）：" + FmtNum(m.p01_fps_est, 1) + "（" + FmtNum(m.frame_1s50_ms, 2) + " ms" + gapDesc + "）");
-    lines.push_back("- 偶发卡顿低帧（按日志 1s max P95 换算）：" + FmtNum(m.spike_p95_fps, 1) + "（" + FmtNum(m.frame_1s95_ms, 2) + " ms）");
+    lines.push_back("## 本局概况与核心帧率");
+    lines.push_back("- 时间：" + (m.ended_at.empty() ? "-" : m.ended_at) + " | 地图：" + MapZh(m.map_name) + " (" + (m.map_name.empty() ? "-" : m.map_name) + ") | 时长：" + FmtDur(m.valid_sec) + "（" + FormatModeWithSource(m) + "）");
+    lines.push_back("- 采样帧数：" + std::to_string(m.total_frames) + " 有效帧（排除菜单/加载 " + std::to_string(m.excluded_frames) + " 帧）");
+    lines.push_back("- 平均帧：" + FmtNum(m.avg_fps, 1) + " FPS（帧时间 " + FmtNum(m.frame_avg_ms, 2) + " ms）");
+    lines.push_back("- 1% Low：" + FmtNum(m.p1_fps, 1) + " FPS（P99 帧时间 " + FmtNum(m.frame_p99_ms, 2) + " ms）");
+    lines.push_back("- 0.1% Low（1s max P50）：" + FmtNum(m.p01_fps_est, 1) + " FPS（" + FmtNum(m.frame_1s50_ms, 2) + " ms" + gapDesc + "）");
+    lines.push_back("- 偶发卡顿峰值（1s max P95）：" + FmtNum(m.spike_p95_fps, 1) + " FPS（" + FmtNum(m.frame_1s95_ms, 2) + " ms）");
+
     lines.push_back("");
-    lines.push_back("## VProf 子系统耗时拆解 (ms)");
+    lines.push_back("## VProf 子系统耗时拆解 (ms，按 1s max P50 降序)");
     lines.push_back("| 子系统 | Avg | P99 | 1s max P50 | 1s max P95 |");
     lines.push_back("| :--- | ---: | ---: | ---: | ---: |");
     if (vrows.empty()) lines.push_back("| 无数据 | - | - | - | - |");
     else for (const auto& r : vrows) lines.push_back(r);
+
     lines.push_back("");
-    lines.push_back("## 双向网络统计");
-    lines.push_back("- 对局服务器：" + (m.server_ip.empty() ? std::string("离线/无") : m.server_ip));
-    lines.push_back("- 延迟分布：P50 " + FmtNumInt(m.ping_p50) + " ms / P95 " + FmtNumInt(m.ping_p95) + " ms / P98 " + FmtNumInt(m.ping_p98) + " ms");
-    lines.push_back("- 下载（服务器→本机）：丢包 " + FmtNum(m.dl_drop_pct, 2) + "% | 乱序 " + FmtNum(m.dl_ooo_pct, 2) + "% | <1ms 抖动占比 " + FmtNum(m.dl_jitter_lt1_pct, 1) + "%");
-    lines.push_back("- 上传（本机→服务器）：丢包 " + FmtNum(m.ul_drop_pct, 2) + "% | 乱序 " + FmtNum(m.ul_ooo_pct, 2) + "% | <1ms 抖动占比 " + FmtNum(m.ul_jitter_lt1_pct, 1) + "%");
-    lines.push_back("- 连接质量 P50 / P5：" + FmtNumInt(m.quality_p50) + "% / " + FmtNumInt(m.quality_p5) + "%");
+    lines.push_back("## 运行环境与硬件");
+    lines.push_back("- 日志显卡/驱动：" + (m.gpu_name.empty() ? "-" : m.gpu_name) + " / " + (m.driver_ver.empty() ? "-" : m.driver_ver));
+    lines.push_back("- 画面与交换链：" + resStr + " | " + (m.swapchain_mode.empty() ? "-" : m.swapchain_mode));
+    lines.push_back("- 启动时可用虚拟提交：" + (m.pagefile_free_mb ? (std::to_string(*m.pagefile_free_mb) + " MB") : "-"));
+    if (!m.cmdline.empty()) lines.push_back("- 启动项：" + m.cmdline);
+    if (hw && IsRecentMatch(m)) {
+        std::vector<std::string> hwParts;
+        if (!hw->cpu_short.empty()) hwParts.push_back("CPU " + hw->cpu_short);
+        if (!hw->ram_full.empty()) hwParts.push_back("内存 " + hw->ram_full + (hw->ram_part.empty() ? "" : (" [" + hw->ram_part + "]")));
+        if (!hw->board_short.empty()) hwParts.push_back("主板 " + hw->board_short + (hw->bios_version.empty() ? "" : (" BIOS " + hw->bios_version)));
+        if (!hw->os_full.empty()) hwParts.push_back("系统 " + hw->os_full);
+        if (!hw->monitor_full.empty()) hwParts.push_back("显示器 " + hw->monitor_full);
+        if (!hwParts.empty()) lines.push_back("- 当前主机（非历史快照）：" + Join(hwParts, " | "));
+    }
+
+    if (!isOffline) {
+        lines.push_back("");
+        lines.push_back("## 双向网络统计");
+        std::string srv = m.server_ip.empty() ? "-" : m.server_ip;
+        std::string reg = SdrRegionLabel(m.sdr_dc);
+        if (!reg.empty()) srv += " (" + reg + ")";
+        lines.push_back("- 服务器：" + srv + " | 延迟 P50/P95/P98：" + FmtNumInt(m.ping_p50) + " / " + FmtNumInt(m.ping_p95) + " / " + FmtNumInt(m.ping_p98) + " ms");
+        lines.push_back("- 下载（服→本）：丢包 " + FmtNum(m.dl_drop_pct, 2) + "% | 乱序 " + FmtNum(m.dl_ooo_pct, 2) + "% | <1ms 抖动 " + FmtNum(m.dl_jitter_lt1_pct, 1) + "%");
+        lines.push_back("- 上传（本→服）：丢包 " + FmtNum(m.ul_drop_pct, 2) + "% | 乱序 " + FmtNum(m.ul_ooo_pct, 2) + "% | <1ms 抖动 " + FmtNum(m.ul_jitter_lt1_pct, 1) + "%");
+        if (m.quality_p50 || m.quality_p5) {
+            lines.push_back("- 连接质量 P50 / P5：" + FmtNumInt(m.quality_p50) + "% / " + FmtNumInt(m.quality_p5) + "%");
+        }
+    } else {
+        lines.push_back("- 网络：离线本地对局（无联机网络统计）");
+    }
+
     lines.push_back("");
-    lines.push_back("## 建议优先核查方向");
-    for (const auto& c : checks) lines.push_back(c);
+    lines.push_back("## 请按以下结构输出");
+    lines.push_back("1. **最可能根因（最多 3 条，按概率排序）**：每条引用具体数值，区分已证实与待核实；");
+    lines.push_back("2. **最小只读验证步骤**：给具体 PowerShell 命令或单变量开关测试；");
+    lines.push_back("3. **量化验收标准**：写明优化后下一局日志中对应指标达到什么阈值算有效。");
     return Join(lines, "\n");
 }
 

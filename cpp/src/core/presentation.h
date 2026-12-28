@@ -5,6 +5,16 @@
 
 namespace cs2log {
 
+struct AiPromptContext {
+    int baseline_count = 0;
+    std::string baseline_label;
+    std::optional<double> base_avg_fps;
+    std::optional<double> base_p1_fps;
+    std::optional<double> base_p01_fps;
+    std::optional<double> base_present_1s50_ms;
+    std::vector<std::string> recent_milestones;
+};
+
 class MatchPresentation {
 public:
     static std::string MapZh(const std::string& code);
@@ -27,8 +37,9 @@ public:
     static bool IsRecentMatch(const MatchRecord& m);
     static StatusInfo GetShortStatus(const MatchRecord& m);
     static std::string GetPlainAlertLine(const MatchRecord& m);
+    static std::string BuildShareCardFileName(const MatchRecord& m);
     static std::string BuildShortTextSummary(const MatchRecord& m, const HardwareInfo* hw = nullptr);
-    static std::string BuildAiPrompt(const MatchRecord& m, const HardwareInfo* hw = nullptr);
+    static std::string BuildAiPrompt(const MatchRecord& m, const HardwareInfo* hw = nullptr, const AiPromptContext* ctx = nullptr);
 };
 
 } // namespace cs2log

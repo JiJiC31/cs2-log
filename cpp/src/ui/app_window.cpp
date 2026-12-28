@@ -218,7 +218,7 @@ void AppWindow::SaveShareCardDialog() {
     if (!fnSave) { FreeLibrary(hComdlg); return; }
 
     wchar_t fileBuf[MAX_PATH] = {};
-    std::string defName = "CS2Log_" + (currentMatch_->map_name.empty() ? "match" : currentMatch_->map_name) + ".png";
+    std::string defName = MatchPresentation::BuildShareCardFileName(*currentMatch_);
     std::wstring defW = Utf8ToWide(defName);
     wcsncpy(fileBuf, defW.c_str(), MAX_PATH - 1);
 
@@ -230,7 +230,11 @@ void AppWindow::SaveShareCardDialog() {
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrDefExt = L"png";
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (fnSave(&ofn)) {
+    inNativeDialog_ = true;
+    BOOL picked = fnSave(&ofn);
+    inNativeDialog_ = false;
+    lastAutoSyncTick_ = GetTickCount64();
+    if (picked) {
         std::string path = WideToUtf8(fileBuf);
         if (ExportMatchShareCardPng(*currentMatch_, path, isLight_, &core_.hardware)) {
             ShowToast("已保存战报图");
@@ -253,7 +257,10 @@ void AppWindow::BrowseDirDialog() {
     bi.hwndOwner = hwnd_;
     bi.lpszTitle = L"选择 CS2 日志目录（例如 ...\\game\\csgo）";
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    inNativeDialog_ = true;
     PIDLIST_ABSOLUTE pidl = fnBrowse(&bi);
+    inNativeDialog_ = false;
+    lastAutoSyncTick_ = GetTickCount64();
     if (pidl) {
         wchar_t pathW[MAX_PATH] = {};
         if (fnPath(pidl, pathW)) {
@@ -276,7 +283,13 @@ void AppWindow::StartBackgroundSync(bool force, bool showToastOnDone) {
     }).detach();
 }
 
-void AppWindow::ReloadAllData() {
+void AppWindow::ReloadAllData(bool preserveSelection) {
+    std::optional<int> keepId;
+    if (preserveSelection && currentMatch_ && latestMatchId_ && currentMatch_->id != *latestMatchId_) {
+        // User is deliberately viewing a historical match — do not yank them back to latest
+        keepId = currentMatch_->id;
+    }
+
     auto meta = core_.store.GetMeta();
     accountOpts_.clear();
     if (meta.steam_ids.size() > 1) {
@@ -299,7 +312,7 @@ void AppWindow::ReloadAllData() {
 
     SyncTrendFilters("none");
     SyncMatchFilters("none");
-    LoadReportData(std::nullopt);
+    LoadReportData(keepId);
     LoadTrendsData();
     if (activeTab_ == "matches") LoadMatchesData();
     else { allMatches_.clear(); allMatches_.shrink_to_fit(); matchesLoaded_ = false; }
@@ -1100,7 +1113,9 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_APP_SYNC_DONE: {
-        ReloadAllData();
+        if (asyncSyncResult_.matches_added > 0 || asyncSyncResult_.files_parsed > 0 || !currentMatch_) {
+            ReloadAllData(true);
+        }
         _heapmin();
         HeapCompact(GetProcessHeap(), 0);
         SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
@@ -1113,7 +1128,7 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_ACTIVATE:
-        if (LOWORD(wp) != WA_INACTIVE && enableAsyncSync_) {
+        if (LOWORD(wp) != WA_INACTIVE && enableAsyncSync_ && !inNativeDialog_) {
             if (GetTickCount64() - lastAutoSyncTick_ > 15000) {
                 StartBackgroundSync(false, false);
             }
