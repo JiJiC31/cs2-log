@@ -348,7 +348,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             }
         } else if ((a == "--capture" || a == "--capture-expanded" || a == "--capture-trends" ||
                     a == "--capture-trends-bar" || a == "--capture-matches" ||
-                    a == "--capture-guide" || a == "--capture-milestone-dialog" || a == "--capture-note-dialog" ||
+                    a == "--capture-guide" || a == "--capture-milestone-dialog" || a == "--capture-note-dialog" || a == "--capture-about-dialog" ||
                     a == "--export-card") && i + 1 < args.size()) {
             mode = a.substr(2);
             argPath = args[++i];
@@ -415,6 +415,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 auto recent = core.store.ListMatches("", "", "", false, std::nullopt, false, 1, 0);
                 if (!recent.empty()) win.OpenMatchNoteModal(recent[0]);
             }
+            else if (mode == "capture-about-dialog") { win.OpenAboutModal(); }
             rc = win.CaptureToPng(argPath) ? 0 : 1;
         } else rc = 1;
     } else {

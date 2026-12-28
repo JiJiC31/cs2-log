@@ -471,17 +471,21 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
 
 // ---------------- Tab 2: Trends (统计) Page ----------------
 void AppWindow::RenderTrendsPage(D2DEngine& gfx, const Palette& p, float x0, float cw, float& y) {
-    // Filter toolbar
+    // Filter toolbar (orthogonal: Map x Platform/Type x Duration x Days)
     float fx = x0;
-    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 178.0f, y + 32.0f), "tr_map", trMapOpts_, trMap_, [this](const std::string& v) {
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 166.0f, y + 32.0f), "tr_map", trMapOpts_, trMap_, [this](const std::string& v) {
         trMap_ = v; SyncTrendFilters("map"); LoadTrendsData();
     });
-    fx += 188.0f;
-    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 158.0f, y + 32.0f), "tr_mode", trModeOpts_, trMode_, [this](const std::string& v) {
+    fx += 174.0f;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 116.0f, y + 32.0f), "tr_mode", trModeOpts_, trMode_, [this](const std::string& v) {
         trMode_ = v; SyncTrendFilters("mode"); LoadTrendsData();
     });
+    fx += 124.0f;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 160.0f, y + 32.0f), "tr_dur", trDurationOpts_, trDuration_, [this](const std::string& v) {
+        trDuration_ = v; SyncTrendFilters("duration"); LoadTrendsData();
+    });
     fx += 168.0f;
-    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 112.0f, y + 32.0f), "tr_days", trDaysOpts_, trDays_, [this](const std::string& v) {
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 106.0f, y + 32.0f), "tr_days", trDaysOpts_, trDays_, [this](const std::string& v) {
         trDays_ = v; SyncTrendFilters("days"); LoadTrendsData();
     });
 
@@ -697,18 +701,18 @@ void AppWindow::RenderTrendsPage(D2DEngine& gfx, const Palette& p, float x0, flo
 // ---------------- Tab 3: Matches (对局) Page ----------------
 void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, float cw, float& y) {
     float fx = x0;
-    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 178.0f, y + 32.0f), "m_map", mMapOpts_, mMap_, [this](const std::string& v) {
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 168.0f, y + 32.0f), "m_map", mMapOpts_, mMap_, [this](const std::string& v) {
         mMap_ = v; SyncMatchFilters("map"); LoadMatchesData();
     });
-    fx += 188.0f;
-    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 162.0f, y + 32.0f), "m_mode", mModeOpts_, mMode_, [this](const std::string& v) {
+    fx += 176.0f;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 118.0f, y + 32.0f), "m_mode", mModeOpts_, mMode_, [this](const std::string& v) {
         mMode_ = v; SyncMatchFilters("mode"); LoadMatchesData();
     });
-    fx += 176.0f;
-    DrawCheckbox(gfx, p, fx, y, "m_noise", "隐藏 <60 秒短局", mHideNoise_, [this]() {
-        mHideNoise_ = !mHideNoise_; SyncMatchFilters("flag"); LoadMatchesData(); Invalidate();
+    fx += 126.0f;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 160.0f, y + 32.0f), "m_dur", mDurationOpts_, mDuration_, [this](const std::string& v) {
+        mDuration_ = v; SyncMatchFilters("duration"); LoadMatchesData();
     });
-    fx += 140.0f;
+    fx += 172.0f;
     DrawCheckbox(gfx, p, fx, y, "m_anom", "只看异常局", mAnomalyOnly_, [this]() {
         mAnomalyOnly_ = !mAnomalyOnly_; SyncMatchFilters("flag"); LoadMatchesData(); Invalidate();
     });
@@ -1102,6 +1106,75 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         DrawButton(gfx, p, D2D1::RectF(mx + mw - 186, by, mx + mw - 106, by + 32), "mn_cancel", "取消", false, [this]() { CloseModal(); }, "", true);
         DrawButton(gfx, p, D2D1::RectF(mx + mw - 98, by, mx + mw - 24, by + 32), "mn_save", "保存", true, [this]() {
             SubmitMatchNote(false);
+        }, "", true);
+    } else if (modal_ == ModalType::AboutUpdate) {
+        float mw = 516.0f, mh = 254.0f;
+        float mx = (W - mw) * 0.5f, my = (H - mh) * 0.5f;
+        gfx.FillRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.surface);
+        gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
+
+        gfx.DrawTextStr("关于 CS2Log", D2D1::RectF(mx + 24, my + 20, mx + mw - 60, my + 46), 18.0f, 700, p.text);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 54, my + 20, mx + mw - 20, my + 48), "ab_close_x", "×", false, [this]() { CloseModal(); }, "", true);
+
+        gfx.DrawTextStr(std::string("v") + AppUpdater::kAppVersion + " · 纯原生 C++20 离线分析 · 默认零联网",
+                        D2D1::RectF(mx + 24, my + 52, mx + mw - 24, my + 70), 13.0f, 400, p.text_sec);
+
+        // Update status card
+        D2D1_RECT_F uBox = D2D1::RectF(mx + 24, my + 86, mx + mw - 24, my + 148);
+        gfx.FillRoundRect(uBox, 6.0f, p.bg);
+        gfx.StrokeRoundRect(uBox, 6.0f, p.border);
+
+        bool checking = isCheckingUpdate_.load();
+        std::optional<UpdateCheckResult> res;
+        {
+            std::lock_guard<std::mutex> lk(updateMtx_);
+            res = updateResult_;
+        }
+        std::string stTitle = "检查更新";
+        std::string stDesc = "仅在手动点击时查询线上版本号，不自动下载";
+        D2D1_COLOR_F stCol = p.text;
+        if (checking) {
+            stDesc = "正在查询 Gitee / GitHub...";
+            stCol = p.text_sec;
+        } else if (res) {
+            if (res->ok) {
+                if (res->has_update) {
+                    stTitle = "发现新版本 " + res->latest_tag;
+                    stDesc = "来源 " + res->source_name + "，请点下方链接下载";
+                    stCol = p.accent;
+                } else {
+                    stTitle = "已是最新版本";
+                    stDesc = "线上最新 " + res->latest_tag + "（" + res->source_name + "）";
+                    stCol = p.ok;
+                }
+            } else {
+                stTitle = "查询失败";
+                stDesc = "请检查网络，或直接点下方链接查看";
+                stCol = p.warn;
+            }
+        }
+        gfx.DrawTextStr(stTitle, D2D1::RectF(uBox.left + 14, uBox.top + 10, uBox.right - 110, uBox.top + 30), 13.0f, 600, stCol);
+        gfx.DrawTextStr(stDesc, D2D1::RectF(uBox.left + 14, uBox.top + 32, uBox.right - 110, uBox.top + 52), 12.0f, 400, p.text_sec);
+        DrawButton(gfx, p, D2D1::RectF(uBox.right - 98, uBox.top + 15, uBox.right - 12, uBox.top + 47),
+                   "ab_check", checking ? "检查中..." : "检查更新", !checking, [this]() {
+            StartUpdateCheck();
+        }, "优先走 Gitee 国内节点只读查询", true);
+
+        gfx.DrawTextStr("升级方式：数据独立存放不会丢失，关闭程序后用新安装包替换覆盖即可。",
+                        D2D1::RectF(mx + 24, my + 164, mx + mw - 24, my + 184), 12.5f, 400, p.text_muted);
+
+        float by = my + 200.0f;
+        DrawButton(gfx, p, D2D1::RectF(mx + 24, by, mx + 162, by + 32), "ab_gitee", "Gitee 下载（国内）", false, [this]() {
+            if (!AppUpdater::OpenUrlInBrowser(AppUpdater::kGiteeReleasesUrl)) ShowToast("无法打开浏览器");
+        }, "打开 Gitee 国内发布页", true);
+        DrawButton(gfx, p, D2D1::RectF(mx + 170, by, mx + 276, by + 32), "ab_github", "GitHub 下载", false, [this]() {
+            if (!AppUpdater::OpenUrlInBrowser(AppUpdater::kGithubReleasesUrl)) ShowToast("无法打开浏览器");
+        }, "打开 GitHub 发布页", true);
+        DrawButton(gfx, p, D2D1::RectF(mx + 284, by, mx + 392, by + 32), "ab_locate", "打开程序位置", false, [this]() {
+            if (!AppUpdater::RevealCurrentExeInExplorer()) ShowToast("无法打开资源管理器");
+        }, "高亮定位当前 CS2Log.exe", true);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 88, by, mx + mw - 24, by + 32), "ab_done", "关闭", false, [this]() {
+            CloseModal();
         }, "", true);
     }
 }

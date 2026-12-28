@@ -1,11 +1,14 @@
 #pragma once
 #include "../core/app_core.h"
+#include "../core/updater.h"
 #include "../gfx/d2d_engine.h"
 #include "../gfx/theme.h"
 #include "trend_chart.h"
 
 #include <atomic>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,7 +38,7 @@ struct OpenDropdown {
     float scroll_y = 0.0f;
 };
 
-enum class ModalType { None, DirAndGuide, Milestone, MatchNote };
+enum class ModalType { None, DirAndGuide, Milestone, MatchNote, AboutUpdate };
 
 class AppWindow {
 public:
@@ -54,6 +57,8 @@ public:
     void OpenDirModal();
     void OpenMilestoneModal(const Milestone* editMs = nullptr);
     void OpenMatchNoteModal(const MatchRecord& m);
+    void OpenAboutModal();
+    void StartUpdateCheck();
     void SubmitMatchNote(bool clearNote = false);
     void CloseModal();
     void ScrollTo(float y);
@@ -149,10 +154,12 @@ private:
     // Trends (统计) tab state
     std::string trMap_;
     std::string trMode_ = "online";
+    std::string trDuration_ = "ge1m";
     std::string trDays_ = "30";
     bool trModeDefaultApplied_ = false;
     std::vector<SelectOption> trMapOpts_;
     std::vector<SelectOption> trModeOpts_;
+    std::vector<SelectOption> trDurationOpts_;
     std::vector<SelectOption> trDaysOpts_;
     std::vector<MatchRecord> trendMatches_;
     std::vector<Milestone> milestones_;
@@ -168,10 +175,11 @@ private:
     // Matches (对局) tab state
     std::string mMap_;
     std::string mMode_;
-    bool mHideNoise_ = true;
+    std::string mDuration_ = "ge1m";
     bool mAnomalyOnly_ = false;
     std::vector<SelectOption> mMapOpts_;
     std::vector<SelectOption> mModeOpts_;
+    std::vector<SelectOption> mDurationOpts_;
     std::vector<MatchRecord> allMatches_;
     std::string matchSortField_ = "ended_at";
     bool matchSortDesc_ = true;
@@ -212,8 +220,12 @@ private:
     HBRUSH hEditBgBrush_ = nullptr;
     bool modalEditsCreated_ = false;
 
-    // Async sync
+    // Async sync & on-demand update check
+    std::shared_ptr<std::atomic<bool>> aliveFlag_ = std::make_shared<std::atomic<bool>>(true);
     std::atomic<bool> isSyncing_{false};
+    std::atomic<bool> isCheckingUpdate_{false};
+    std::mutex updateMtx_;
+    std::optional<UpdateCheckResult> updateResult_;
     bool pendingToastAfterSync_ = false;
     SyncSummary asyncSyncResult_;
     ULONGLONG lastAutoSyncTick_ = 0;

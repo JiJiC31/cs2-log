@@ -254,6 +254,7 @@ struct FilterFacets {
     int total_count = 0;
     std::vector<FacetCount> maps;
     std::vector<FacetCount> modes;
+    std::vector<FacetCount> durations;
     std::vector<FacetCount> days;
 };
 

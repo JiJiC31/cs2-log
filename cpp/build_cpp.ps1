@@ -16,6 +16,7 @@ $sources = @(
     (Join-Path $cppRoot "src\core\log_parser.cpp"),
     (Join-Path $cppRoot "src\core\hardware.cpp"),
     (Join-Path $cppRoot "src\core\presentation.cpp"),
+    (Join-Path $cppRoot "src\core\updater.cpp"),
     (Join-Path $cppRoot "src\core\store.cpp"),
     (Join-Path $cppRoot "src\core\app_core.cpp"),
     (Join-Path $cppRoot "src\gfx\d2d_engine.cpp"),

@@ -470,16 +470,33 @@ MatchRecord MakeLightSummaryCopy(const MatchRecord& src) {
 
 bool ModeMatches(const MatchRecord& m, const std::string& mode) {
     if (mode.empty()) return true;
-    if (mode == "online") return m.mode_tag == "match_online" || m.mode_tag == "short_online";
+    bool isOnline = (m.mode_tag == "match_online" || m.mode_tag == "short_online");
+    if (mode == "online") return isOnline;
+    if (mode == "pwa") return isOnline && ToLower(m.source_tag) == "pwa";
+    if (mode == "sdr") return isOnline && ToLower(m.source_tag) == "sdr";
+    if (mode == "console") return isOnline && ToLower(m.source_tag) == "console";
     return m.mode_tag == mode;
 }
 
+bool DurationMatches(const MatchRecord& m, const std::string& dur, bool legacyHideNoise) {
+    if (dur.empty()) {
+        return !legacyHideNoise || m.is_noise == 0;
+    }
+    if (dur == "all") return true;
+    if (dur == "ge1m") return m.is_noise == 0 && m.valid_sec >= 60;
+    if (dur == "1to5m") return m.is_noise == 0 && m.valid_sec >= 60 && m.valid_sec < 300;
+    if (dur == "ge5m") return m.is_noise == 0 && m.valid_sec >= 300;
+    if (dur == "ge15m") return m.is_noise == 0 && m.valid_sec >= 900;
+    return !legacyHideNoise || m.is_noise == 0;
+}
+
 bool MatchesFilter(const MatchRecord& m, const std::string& steamId, const std::string& mapName,
-                   const std::string& mode, bool hideNoise, const std::string& cutoff, bool anomalyOnly) {
+                   const std::string& mode, bool hideNoise, const std::string& cutoff, bool anomalyOnly,
+                   const std::string& durationFilter = "") {
     if (!steamId.empty() && m.steam_id != steamId) return false;
     if (!mapName.empty() && m.map_name != mapName) return false;
     if (!ModeMatches(m, mode)) return false;
-    if (hideNoise && m.is_noise != 0) return false;
+    if (!DurationMatches(m, durationFilter, hideNoise)) return false;
     if (!cutoff.empty() && m.ended_at < cutoff) return false;
     if (anomalyOnly && m.health_status != "warn" && m.health_status != "bad") return false;
     return true;
@@ -906,13 +923,14 @@ StoreMeta StatsStore::GetMeta() {
 
 std::vector<MatchRecord> StatsStore::ListMatches(
     const std::string& steamId, const std::string& mapName, const std::string& mode,
-    bool hideNoise, const std::optional<int>& days, bool anomalyOnly, int limit, int offset) {
+    bool hideNoise, const std::optional<int>& days, bool anomalyOnly, int limit, int offset,
+    const std::string& durationFilter) {
     std::string cut = ComputeCutoff(days);
     std::lock_guard<std::mutex> lk(mtx_);
     std::vector<const MatchRecord*> ptrs;
     ptrs.reserve(matchesByUid_.size());
     for (const auto& kv : matchesByUid_) {
-        if (MatchesFilter(*kv.second, steamId, mapName, mode, hideNoise, cut, anomalyOnly)) ptrs.push_back(kv.second);
+        if (MatchesFilter(*kv.second, steamId, mapName, mode, hideNoise, cut, anomalyOnly, durationFilter)) ptrs.push_back(kv.second);
     }
     std::sort(ptrs.begin(), ptrs.end(), [](const MatchRecord* a, const MatchRecord* b) {
         if (a->ended_at != b->ended_at) return a->ended_at > b->ended_at;
@@ -937,12 +955,13 @@ std::optional<MatchRecord> StatsStore::GetMatchDetail(int matchId) {
 
 std::vector<MatchRecord> StatsStore::GetTrends(
     const std::string& steamId, const std::string& mapName, const std::string& mode,
-    bool hideNoise, const std::optional<int>& days) {
+    bool hideNoise, const std::optional<int>& days,
+    const std::string& durationFilter) {
     std::string cut = ComputeCutoff(days);
     std::lock_guard<std::mutex> lk(mtx_);
     std::vector<const MatchRecord*> ptrs;
     for (const auto& kv : matchesByUid_) {
-        if (MatchesFilter(*kv.second, steamId, mapName, mode, hideNoise, cut, false)) ptrs.push_back(kv.second);
+        if (MatchesFilter(*kv.second, steamId, mapName, mode, hideNoise, cut, false, durationFilter)) ptrs.push_back(kv.second);
     }
     std::sort(ptrs.begin(), ptrs.end(), [](const MatchRecord* a, const MatchRecord* b) {
         if (a->ended_at != b->ended_at) return a->ended_at < b->ended_at;
@@ -956,7 +975,8 @@ std::vector<MatchRecord> StatsStore::GetTrends(
 
 FilterFacets StatsStore::GetFilterFacets(
     const std::string& steamId, const std::string& mapName, const std::string& mode,
-    bool hideNoise, const std::optional<int>& days, bool anomalyOnly) {
+    bool hideNoise, const std::optional<int>& days, bool anomalyOnly,
+    const std::string& durationFilter) {
     std::string curCut = ComputeCutoff(days);
     std::string cut7 = ComputeCutoff(7);
     std::string cut30 = ComputeCutoff(30);
@@ -965,30 +985,48 @@ FilterFacets StatsStore::GetFilterFacets(
     std::lock_guard<std::mutex> lk(mtx_);
     FilterFacets res;
     std::unordered_map<std::string, int> mapCounts;
-    int mAll = 0, mOnline = 0, mMatch = 0, mShort = 0, mOff = 0;
+    int mAll = 0, mOnline = 0, mPwa = 0, mSdr = 0, mConsole = 0, mMatch = 0, mShort = 0, mOff = 0;
+    int durAll = 0, durGe1 = 0, dur1to5 = 0, durGe5 = 0, durGe15 = 0;
     int d7 = 0, d30 = 0, d90 = 0, dAll = 0;
 
     for (const auto& kv : matchesByUid_) {
         const auto& m = *kv.second;
         if (!steamId.empty() && m.steam_id != steamId) continue;
-        if (hideNoise && m.is_noise != 0) continue;
         if (anomalyOnly && m.health_status != "warn" && m.health_status != "bad") continue;
 
         bool okMap = mapName.empty() || m.map_name == mapName;
         bool okMode = ModeMatches(m, mode);
+        bool okDur = DurationMatches(m, durationFilter, hideNoise);
         bool okDays = curCut.empty() || m.ended_at >= curCut;
 
-        if (okMap && okMode && okDays) res.total_count++;
-        if (okMode && okDays && !m.map_name.empty() && m.map_name != "<empty>") {
+        if (okMap && okMode && okDur && okDays) res.total_count++;
+        if (okMode && okDur && okDays && !m.map_name.empty() && m.map_name != "<empty>") {
             mapCounts[m.map_name]++;
         }
-        if (okMap && okDays) {
+        if (okMap && okDur && okDays) {
             mAll++;
-            if (m.mode_tag == "match_online") { mOnline++; mMatch++; }
-            else if (m.mode_tag == "short_online") { mOnline++; mShort++; }
+            bool isOnline = (m.mode_tag == "match_online" || m.mode_tag == "short_online");
+            if (isOnline) {
+                mOnline++;
+                std::string src = ToLower(m.source_tag);
+                if (src == "pwa") mPwa++;
+                else if (src == "sdr") mSdr++;
+                else if (src == "console") mConsole++;
+            }
+            if (m.mode_tag == "match_online") mMatch++;
+            else if (m.mode_tag == "short_online") mShort++;
             else if (m.mode_tag == "offline") mOff++;
         }
-        if (okMap && okMode) {
+        if (okMap && okMode && okDays) {
+            durAll++;
+            if (m.is_noise == 0 && m.valid_sec >= 60) {
+                durGe1++;
+                if (m.valid_sec < 300) dur1to5++;
+                if (m.valid_sec >= 300) durGe5++;
+                if (m.valid_sec >= 900) durGe15++;
+            }
+        }
+        if (okMap && okMode && okDur) {
             dAll++;
             if (m.ended_at >= cut90) d90++;
             if (m.ended_at >= cut30) d30++;
@@ -1002,7 +1040,13 @@ FilterFacets StatsStore::GetFilterFacets(
         return a.value < b.value;
     });
 
-    res.modes = { {"", mAll}, {"online", mOnline}, {"match_online", mMatch}, {"short_online", mShort}, {"offline", mOff} };
+    res.modes = {
+        {"", mAll}, {"online", mOnline}, {"pwa", mPwa}, {"sdr", mSdr},
+        {"console", mConsole}, {"match_online", mMatch}, {"short_online", mShort}, {"offline", mOff}
+    };
+    res.durations = {
+        {"ge1m", durGe1}, {"all", durAll}, {"1to5m", dur1to5}, {"ge5m", durGe5}, {"ge15m", durGe15}
+    };
     res.days = { {"7", d7}, {"30", d30}, {"90", d90}, {"", dAll} };
     return res;
 }
@@ -1067,7 +1111,8 @@ AbCompareResult StatsStore::GetAbCompare(
     const std::string& beforeStart, const std::string& beforeEnd,
     const std::string& afterStart, const std::string& afterEnd,
     const std::string& mapName, const std::string& steamId,
-    const std::string& mode, bool beforeEndExclusive) {
+    const std::string& mode, bool beforeEndExclusive,
+    const std::string& durationFilter) {
     auto queryPeriod = [&](const std::string& st, const std::string& ed, bool endExcl) -> AbPeriod {
         std::string s = NormalizeBound(st, false);
         std::string e = NormalizeBound(ed, !endExcl);
@@ -1075,7 +1120,7 @@ AbCompareResult StatsStore::GetAbCompare(
         int cnt = 0;
         for (const auto& kv : matchesByUid_) {
             const auto& m = *kv.second;
-            if (m.is_noise != 0) continue;
+            if (!DurationMatches(m, durationFilter, true)) continue;
             if (!steamId.empty() && m.steam_id != steamId) continue;
             if (!mapName.empty() && m.map_name != mapName) continue;
             if (!ModeMatches(m, mode)) continue;

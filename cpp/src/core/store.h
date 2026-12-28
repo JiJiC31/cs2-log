@@ -28,21 +28,25 @@ public:
 
     std::vector<MatchRecord> ListMatches(
         const std::string& steamId, const std::string& mapName, const std::string& mode,
-        bool hideNoise, const std::optional<int>& days, bool anomalyOnly, int limit, int offset);
+        bool hideNoise, const std::optional<int>& days, bool anomalyOnly, int limit, int offset,
+        const std::string& durationFilter = "");
     std::optional<MatchRecord> GetMatchDetail(int matchId);
     std::vector<MatchRecord> GetTrends(
         const std::string& steamId, const std::string& mapName, const std::string& mode,
-        bool hideNoise, const std::optional<int>& days);
+        bool hideNoise, const std::optional<int>& days,
+        const std::string& durationFilter = "");
     FilterFacets GetFilterFacets(
         const std::string& steamId, const std::string& mapName, const std::string& mode,
-        bool hideNoise, const std::optional<int>& days, bool anomalyOnly);
+        bool hideNoise, const std::optional<int>& days, bool anomalyOnly,
+        const std::string& durationFilter = "");
     std::vector<ServerStatRow> GetServerStats(const std::string& steamId, const std::optional<int>& days);
 
     AbCompareResult GetAbCompare(
         const std::string& beforeStart, const std::string& beforeEnd,
         const std::string& afterStart, const std::string& afterEnd,
         const std::string& mapName, const std::string& steamId,
-        const std::string& mode, bool beforeEndExclusive = true);
+        const std::string& mode, bool beforeEndExclusive = true,
+        const std::string& durationFilter = "");
 
     std::vector<Milestone> ListMilestones();
     Milestone AddMilestone(const std::string& eventDate, const std::string& title,

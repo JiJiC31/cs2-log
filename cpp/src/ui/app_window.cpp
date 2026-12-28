@@ -17,6 +17,7 @@ namespace cs2log {
 
 namespace {
 constexpr UINT WM_APP_SYNC_DONE = WM_APP + 101;
+constexpr UINT WM_APP_UPDATE_DONE = WM_APP + 102;
 constexpr UINT_PTR TIMER_TOAST = 1001;
 constexpr UINT_PTR TIMER_INIT_SYNC = 1002;
 constexpr float kTopBarH = 54.0f;
@@ -43,6 +44,7 @@ AppWindow::AppWindow(AppCore& core, bool enableAsyncSync)
 }
 
 AppWindow::~AppWindow() {
+    if (aliveFlag_) aliveFlag_->store(false);
     DestroyModalEditControls();
     if (hEditFont_) { DeleteObject(hEditFont_); hEditFont_ = nullptr; }
     if (hEditBgBrush_) { DeleteObject(hEditBgBrush_); hEditBgBrush_ = nullptr; }
@@ -381,8 +383,9 @@ void AppWindow::ReloadAllData(bool preserveSelection) {
     }
 
     if (!trModeDefaultApplied_ && meta.total_matches > 0) {
-        bool hasLong = !core_.store.ListMatches(steamId_, "", "match_online", true, std::nullopt, false, 1, 0).empty();
-        trMode_ = hasLong ? "match_online" : "online";
+        trMode_ = "online";
+        bool hasCompLong = core_.store.ListMatches(steamId_, "", "online", true, std::nullopt, false, 3, 0, "ge15m").size() >= 3;
+        trDuration_ = hasCompLong ? "ge15m" : "ge1m";
         trModeDefaultApplied_ = true;
     }
 
@@ -425,57 +428,68 @@ void AppWindow::SyncTrendFilters(const std::string& changedField) {
     auto pickMode = [](const std::vector<FacetCount>& m) -> std::string {
         return FacetCountOf(m, "online") > 0 ? "online" : "";
     };
+    auto pickDur = [](const std::vector<FacetCount>& d) -> std::string {
+        if (FacetCountOf(d, "ge1m") > 0) return "ge1m";
+        return "all";
+    };
     auto pickDays = [](const std::vector<FacetCount>& d) -> std::string {
         if (FacetCountOf(d, "30") > 0) return "30";
         if (FacetCountOf(d, "90") > 0) return "90";
         return "";
     };
 
-    auto f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false);
+    auto f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
     if (f.total_count == 0) {
         if (changedField == "map") {
             if (!trMode_.empty() && FacetCountOf(f.modes, trMode_) == 0) {
                 trMode_ = pickMode(f.modes);
-                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
+            }
+            if (f.total_count == 0 && trDuration_ != "all" && FacetCountOf(f.durations, trDuration_) == 0) {
+                trDuration_ = pickDur(f.durations);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
             }
             if (f.total_count == 0 && !trDays_.empty()) {
                 trDays_ = pickDays(f.days);
-                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
             }
             if (f.total_count == 0 && !trMode_.empty()) {
                 trMode_.clear();
-                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
             }
-        } else if (changedField == "mode") {
+        } else if (changedField == "mode" || changedField == "duration") {
             if (!trMap_.empty() && FacetCountOf(f.maps, trMap_) == 0) {
                 trMap_.clear();
-                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
+            }
+            if (changedField == "mode" && f.total_count == 0 && trDuration_ != "all") {
+                trDuration_ = pickDur(f.durations);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
+            }
+            if (changedField == "duration" && f.total_count == 0 && !trMode_.empty()) {
+                trMode_ = pickMode(f.modes);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
             }
             if (f.total_count == 0 && !trDays_.empty()) {
                 trDays_ = pickDays(f.days);
-                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false);
-            }
-        } else if (changedField == "days") {
-            if (!trMap_.empty() && FacetCountOf(f.maps, trMap_) == 0) {
-                trMap_.clear();
-                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false);
-            }
-            if (f.total_count == 0 && !trMode_.empty()) {
-                trMode_ = pickMode(f.modes);
-                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
             }
         } else {
             if (!trMap_.empty() && FacetCountOf(f.maps, trMap_) == 0) {
                 trMap_.clear();
-                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
             }
             if (f.total_count == 0 && !trMode_.empty()) {
                 trMode_ = pickMode(f.modes);
-                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
+            }
+            if (f.total_count == 0 && trDuration_ != "all") {
+                trDuration_ = pickDur(f.durations);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
             }
             if (f.total_count == 0 && !trDays_.empty()) {
                 trDays_ = pickDays(f.days);
-                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false);
+                f = core_.store.GetFilterFacets(steamId_, trMap_, trMode_, true, parseDays(trDays_), false, trDuration_);
             }
         }
     }
@@ -487,11 +501,20 @@ void AppWindow::SyncTrendFilters(const std::string& changedField) {
     }
 
     trModeOpts_.clear();
-    const char* mKeys[5] = { "", "online", "match_online", "short_online", "offline" };
-    const char* mLbls[5] = { "全部联机与离线", "仅联机对局", "仅长局 (≥10分钟)", "仅短局 (<10分钟)", "仅离线" };
-    for (int i = 0; i < 5; i++) {
+    const char* mKeys[6] = { "", "online", "pwa", "sdr", "console", "offline" };
+    const char* mLbls[6] = { "全部类型", "仅联机", "完美平台", "Steam 官匹", "通用联机", "离线" };
+    for (int i = 0; i < 6; i++) {
         if (FacetCountOf(f.modes, mKeys[i]) > 0 || (i == 0 && trModeOpts_.empty())) {
             trModeOpts_.push_back({ mKeys[i], mLbls[i] });
+        }
+    }
+
+    trDurationOpts_.clear();
+    const char* durKeys[5] = { "ge1m", "all", "1to5m", "ge5m", "ge15m" };
+    const char* durLbls[5] = { "≥ 1 分钟（去秒退）", "全部时长", "1–5 分钟（短热身）", "≥ 5 分钟", "≥ 15 分钟（竞技）" };
+    for (int i = 0; i < 5; i++) {
+        if (durKeys[i] == trDuration_ || std::string(durKeys[i]) == "all" || FacetCountOf(f.durations, durKeys[i]) > 0) {
+            trDurationOpts_.push_back({ durKeys[i], durLbls[i] });
         }
     }
 
@@ -507,7 +530,7 @@ void AppWindow::SyncTrendFilters(const std::string& changedField) {
 
 void AppWindow::LoadTrendsData() {
     std::optional<int> days = trDays_.empty() ? std::nullopt : std::optional<int>(std::atoi(trDays_.c_str()));
-    trendMatches_ = core_.store.GetTrends(steamId_, trMap_, trMode_, true, days);
+    trendMatches_ = core_.store.GetTrends(steamId_, trMap_, trMode_, true, days, trDuration_);
     milestones_ = core_.store.ListMilestones();
     serverStats_ = core_.store.GetServerStats(steamId_, days);
     trendChart_.SetData(trendMatches_, milestones_);
@@ -577,7 +600,7 @@ void AppWindow::LoadAbCompareData() {
         dispA = fmtShort(msTime + (std::time_t)days * 86400);
     }
 
-    abResult_ = core_.store.GetAbCompare(bStart, norm, norm, aEnd, trMap_, steamId_, trMode_, true);
+    abResult_ = core_.store.GetAbCompare(bStart, norm, norm, aEnd, trMap_, steamId_, trMode_, true, trDuration_);
     std::string dispMs = fmtShort(msTime);
     abCaption_ = "变更前 (" + dispB + " ~ " + dispMs + ") vs 变更后 (" + dispMs + " ~ " + dispA + ")";
     if (ms->hw_snapshot && !ms->hw_snapshot->summary.empty()) {
@@ -587,25 +610,33 @@ void AppWindow::LoadAbCompareData() {
 }
 
 void AppWindow::SyncMatchFilters(const std::string& changedField) {
-    auto f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, mHideNoise_, std::nullopt, mAnomalyOnly_);
+    auto f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, true, std::nullopt, mAnomalyOnly_, mDuration_);
     if (f.total_count == 0) {
         if (changedField == "map") {
             if (!mMode_.empty() && FacetCountOf(f.modes, mMode_) == 0) {
                 mMode_ = FacetCountOf(f.modes, "online") > 0 ? "online" : "";
-                f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, mHideNoise_, std::nullopt, mAnomalyOnly_);
+                f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, true, std::nullopt, mAnomalyOnly_, mDuration_);
+            }
+            if (f.total_count == 0 && mDuration_ != "all" && FacetCountOf(f.durations, mDuration_) == 0) {
+                mDuration_ = FacetCountOf(f.durations, "ge1m") > 0 ? "ge1m" : "all";
+                f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, true, std::nullopt, mAnomalyOnly_, mDuration_);
             }
             if (f.total_count == 0 && !mMode_.empty()) {
                 mMode_.clear();
-                f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, mHideNoise_, std::nullopt, mAnomalyOnly_);
+                f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, true, std::nullopt, mAnomalyOnly_, mDuration_);
             }
         } else {
             if (!mMap_.empty() && FacetCountOf(f.maps, mMap_) == 0) {
                 mMap_.clear();
-                f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, mHideNoise_, std::nullopt, mAnomalyOnly_);
+                f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, true, std::nullopt, mAnomalyOnly_, mDuration_);
+            }
+            if (f.total_count == 0 && changedField != "duration" && mDuration_ != "all" && FacetCountOf(f.durations, mDuration_) == 0) {
+                mDuration_ = FacetCountOf(f.durations, "ge1m") > 0 ? "ge1m" : "all";
+                f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, true, std::nullopt, mAnomalyOnly_, mDuration_);
             }
             if (f.total_count == 0 && !mMode_.empty() && FacetCountOf(f.modes, mMode_) == 0) {
                 mMode_.clear();
-                f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, mHideNoise_, std::nullopt, mAnomalyOnly_);
+                f = core_.store.GetFilterFacets(steamId_, mMap_, mMode_, true, std::nullopt, mAnomalyOnly_, mDuration_);
             }
         }
     }
@@ -616,17 +647,25 @@ void AppWindow::SyncMatchFilters(const std::string& changedField) {
         if (fc.count > 0) mMapOpts_.push_back({ fc.value, MatchPresentation::MapZh(fc.value) + " · " + std::to_string(fc.count) + "局" });
     }
     mModeOpts_.clear();
-    const char* mKeys[5] = { "", "online", "match_online", "short_online", "offline" };
-    const char* mLbls[5] = { "全部类型", "仅联机", "完整长局 (≥10分钟)", "短局 (<10分钟)", "离线" };
-    for (int i = 0; i < 5; i++) {
+    const char* mKeys[6] = { "", "online", "pwa", "sdr", "console", "offline" };
+    const char* mLbls[6] = { "全部类型", "仅联机", "完美平台", "Steam 官匹", "通用联机", "离线" };
+    for (int i = 0; i < 6; i++) {
         if (FacetCountOf(f.modes, mKeys[i]) > 0 || (i == 0 && mModeOpts_.empty())) {
             mModeOpts_.push_back({ mKeys[i], mLbls[i] });
+        }
+    }
+    mDurationOpts_.clear();
+    const char* durKeys[5] = { "ge1m", "all", "1to5m", "ge5m", "ge15m" };
+    const char* durLbls[5] = { "≥ 1 分钟（去秒退）", "全部时长", "1–5 分钟（短热身）", "≥ 5 分钟", "≥ 15 分钟（竞技）" };
+    for (int i = 0; i < 5; i++) {
+        if (durKeys[i] == mDuration_ || std::string(durKeys[i]) == "all" || FacetCountOf(f.durations, durKeys[i]) > 0) {
+            mDurationOpts_.push_back({ durKeys[i], durLbls[i] });
         }
     }
 }
 
 void AppWindow::LoadMatchesData() {
-    allMatches_ = core_.store.ListMatches(steamId_, mMap_, mMode_, mHideNoise_, std::nullopt, mAnomalyOnly_, 5000, 0);
+    allMatches_ = core_.store.ListMatches(steamId_, mMap_, mMode_, true, std::nullopt, mAnomalyOnly_, 5000, 0, mDuration_);
     matchesDisplayLimit_ = 250;
     matchesLoaded_ = true;
     SortMatchesCache();
@@ -774,11 +813,15 @@ void AppWindow::RenderTopBar(D2DEngine& gfx, const Palette& p, float W) {
     gfx.FillRoundRect(D2D1::RectF(x0 + 4.5f, 26.5f, x0 + 8.3f, 33.5f), 1.0f, Rgba(0x34D399));
     gfx.FillRoundRect(D2D1::RectF(x0 + 10.1f, 22.8f, x0 + 13.9f, 33.5f), 1.0f, Rgba(0x58A6FF));
     gfx.FillRoundRect(D2D1::RectF(x0 + 15.7f, 19.0f, x0 + 19.5f, 33.5f), 1.0f, Rgba(0xE5A93C));
-    gfx.DrawTextStr("CS2Log", D2D1::RectF(x0 + 34.0f, 0, x0 + 130.0f, kTopBarH), 16.0f, 700, p.text);
-    RegisterHit(D2D1::RectF(x0, 6.0f, x0 + 110.0f, kTopBarH - 6.0f), "brand", [this]() {
+    gfx.DrawTextStr("CS2Log", D2D1::RectF(x0 + 34.0f, 0, x0 + 104.0f, kTopBarH), 16.0f, 700, p.text);
+    RegisterHit(D2D1::RectF(x0, 6.0f, x0 + 98.0f, kTopBarH - 6.0f), "brand", [this]() {
         LoadReportData(latestMatchId_);
         SwitchTab("report");
     });
+
+    // Static subtle version label beside brand (single unambiguous About entry is on the top-right)
+    gfx.DrawTextStr(std::string("v") + AppUpdater::kAppVersion,
+                    D2D1::RectF(x0 + 102.0f, 17.0f, x0 + 160.0f, 37.0f), 11.5f, 400, p.text_muted);
 
     // Dead-center tabs
     float cx = W * 0.5f;
@@ -796,24 +839,28 @@ void AppWindow::RenderTopBar(D2DEngine& gfx, const Palette& p, float W) {
         RegisterHit(tr, id, [this, k]() { SwitchTab(k); });
     }
 
-    // Right actions
+    // Right actions: 4 clean balanced two-char buttons (刷新 / 深色 / 目录 / 关于)
     float rx = xRight;
-    D2D1_RECT_F rDir = D2D1::RectF(rx - 64.0f, 11.0f, rx, 43.0f);
+    D2D1_RECT_F rAbout = D2D1::RectF(rx - 60.0f, 11.0f, rx, 43.0f);
+    DrawButton(gfx, p, rAbout, "btn_about", "关于", false, [this]() { OpenAboutModal(); }, "查看版本、手动检查更新与下载地址");
+    rx -= 68.0f;
+
+    D2D1_RECT_F rDir = D2D1::RectF(rx - 60.0f, 11.0f, rx, 43.0f);
     DrawButton(gfx, p, rDir, "btn_dir", "目录", false, [this]() { OpenDirModal(); }, "查看日志目录与全平台配置引导");
-    rx -= 72.0f;
+    rx -= 68.0f;
 
-    D2D1_RECT_F rTheme = D2D1::RectF(rx - 64.0f, 11.0f, rx, 43.0f);
+    D2D1_RECT_F rTheme = D2D1::RectF(rx - 60.0f, 11.0f, rx, 43.0f);
     DrawButton(gfx, p, rTheme, "btn_theme", isLight_ ? "深色" : "浅色", false, [this]() { SetTheme(!isLight_, true); }, "切换深色/浅色主题");
-    rx -= 72.0f;
+    rx -= 68.0f;
 
-    D2D1_RECT_F rRef = D2D1::RectF(rx - 74.0f, 11.0f, rx, 43.0f);
+    D2D1_RECT_F rRef = D2D1::RectF(rx - 66.0f, 11.0f, rx, 43.0f);
     DrawButton(gfx, p, rRef, "btn_refresh", isSyncing_.load() ? "同步中" : "刷新", false, [this]() {
         StartBackgroundSync(false, true);
     }, "读取最新对局日志");
-    rx -= 82.0f;
+    rx -= 74.0f;
 
     if (accountOpts_.size() > 1) {
-        D2D1_RECT_F rAcc = D2D1::RectF(rx - 116.0f, 11.0f, rx, 43.0f);
+        D2D1_RECT_F rAcc = D2D1::RectF(rx - 106.0f, 11.0f, rx, 43.0f);
         DrawDropdownBtn(gfx, p, rAcc, "account", accountOpts_, steamId_, [this](const std::string& v) {
             steamId_ = v;
             SyncTrendFilters("none");
@@ -870,10 +917,10 @@ void AppWindow::RenderDropdownPopup(D2DEngine& gfx, const Palette& p, float W, f
 }
 
 void AppWindow::RenderTooltip(D2DEngine& gfx, const Palette& p, float W, float H) {
-    if (dropdown_ || modal_ != ModalType::None) return;
+    if (dropdown_) return;
 
-    // Chart hover rich tooltip
-    if (activeTab_ == "trends" && trendChart_.HasHover()) {
+    // Chart hover rich tooltip (only when no modal is open)
+    if (modal_ == ModalType::None && activeTab_ == "trends" && trendChart_.HasHover()) {
         const MatchRecord* d = trendChart_.HoveredMatch();
         if (d) {
             float tw = 216.0f, th = 128.0f;
@@ -911,16 +958,47 @@ void AppWindow::RenderTooltip(D2DEngine& gfx, const Palette& p, float W, float H
     }
 
     if (hoverTip_.empty()) return;
-    float maxW = 320.0f;
+    float maxW = 300.0f;
     float tw = std::min(maxW, gfx.MeasureTextWidth(hoverTip_, 12.0f, 400) + 22.0f);
-    float th = gfx.MeasureTextHeight(hoverTip_, 12.0f, 400, tw - 18.0f) + 16.0f;
-    float left = std::min(mouseX_ + 14.0f, W - tw - 12.0f);
-    float top = mouseY_ + 18.0f;
-    if (top + th > H - 10.0f) top = std::max(10.0f, mouseY_ - th - 10.0f);
-    D2D1_RECT_F tr = D2D1::RectF(std::max(10.0f, left), top, std::max(10.0f, left) + tw, top + th);
+    float th = gfx.MeasureTextHeight(hoverTip_, 12.0f, 400, tw - 18.0f) + 14.0f;
+
+    // Anchor cleanly to the hovered control's bounds so the bubble never covers the button
+    bool hasAnchor = (hoverRect_.right > hoverRect_.left && hoverRect_.bottom > hoverRect_.top);
+    float anchorW = hasAnchor ? (hoverRect_.right - hoverRect_.left) : 0.0f;
+    float anchorCx = (!hasAnchor || anchorW > 360.0f) ? mouseX_ : ((hoverRect_.left + hoverRect_.right) * 0.5f);
+    float anchorTop = hasAnchor ? hoverRect_.top : mouseY_;
+    float anchorBot = hasAnchor ? hoverRect_.bottom : mouseY_;
+
+    constexpr float kGap = 8.0f;
+    constexpr float kArrowH = 5.0f;
+    bool placeBelow = (anchorBot + kGap + th <= H - 10.0f) || (anchorTop - kGap - th < 10.0f);
+    float top = placeBelow ? (anchorBot + kGap) : std::max(10.0f, anchorTop - kGap - th);
+    float left = std::clamp(anchorCx - tw * 0.5f, 12.0f, std::max(12.0f, W - tw - 12.0f));
+    float tipX = std::clamp(anchorCx, left + 12.0f, left + tw - 12.0f);
+
+    D2D1_RECT_F tr = D2D1::RectF(std::round(left), std::round(top), std::round(left + tw), std::round(top + th));
     gfx.FillRoundRect(tr, 6.0f, p.tooltip_bg);
     gfx.StrokeRoundRect(tr, 6.0f, p.border_strong);
-    gfx.DrawTextStr(hoverTip_, D2D1::RectF(tr.left + 9.0f, tr.top + 8.0f, tr.right - 9.0f, tr.bottom - 8.0f), 12.0f, 400, p.text, TextAlign::Left, VAlign::Top, true, false, false);
+
+    // Lightweight analytical caret pointing toward the hovered button (~40 px total, <0.002 ms)
+    float ax = std::round(tipX);
+    if (placeBelow) {
+        for (int dy = 0; dy <= (int)kArrowH; dy++) {
+            float half = (float)dy;
+            gfx.FillRect(D2D1::RectF(ax - half, tr.top - kArrowH + dy, ax + half + 1.0f, tr.top - kArrowH + dy + 1.0f), p.tooltip_bg);
+        }
+        gfx.DrawLine(ax - kArrowH, tr.top + 0.5f, ax, tr.top - kArrowH + 0.5f, p.border_strong, 1.0f);
+        gfx.DrawLine(ax, tr.top - kArrowH + 0.5f, ax + kArrowH, tr.top + 0.5f, p.border_strong, 1.0f);
+    } else {
+        for (int dy = 0; dy <= (int)kArrowH; dy++) {
+            float half = (float)(kArrowH - dy);
+            gfx.FillRect(D2D1::RectF(ax - half, tr.bottom + dy - 1.0f, ax + half + 1.0f, tr.bottom + dy), p.tooltip_bg);
+        }
+        gfx.DrawLine(ax - kArrowH, tr.bottom - 0.5f, ax, tr.bottom + kArrowH - 0.5f, p.border_strong, 1.0f);
+        gfx.DrawLine(ax, tr.bottom + kArrowH - 0.5f, ax + kArrowH, tr.bottom - 0.5f, p.border_strong, 1.0f);
+    }
+
+    gfx.DrawTextStr(hoverTip_, D2D1::RectF(tr.left + 9.0f, tr.top + 7.0f, tr.right - 9.0f, tr.bottom - 7.0f), 12.0f, 400, p.text, TextAlign::Left, VAlign::Top, true, false, false);
 }
 
 void AppWindow::RenderToast(D2DEngine& gfx, const Palette& p, float W, float H) {
@@ -1089,6 +1167,36 @@ void AppWindow::SubmitMatchNote(bool clearNote) {
     ReloadAllData(true);
     CloseModal();
     ShowToast(text.empty() ? "已清空对局备注" : "已保存对局备注");
+}
+
+void AppWindow::OpenAboutModal() {
+    dropdown_.reset();
+    DestroyModalEditControls();
+    modal_ = ModalType::AboutUpdate;
+    modalError_.clear();
+    Invalidate();
+}
+
+void AppWindow::StartUpdateCheck() {
+    if (isCheckingUpdate_.exchange(true)) return;
+    {
+        std::lock_guard<std::mutex> lk(updateMtx_);
+        updateResult_.reset();
+    }
+    Invalidate();
+    auto alive = aliveFlag_;
+    HWND targetHwnd = hwnd_;
+    std::thread([this, alive, targetHwnd]() {
+        UpdateCheckResult r = AppUpdater::CheckLatestRelease();
+        if (alive->load()) {
+            {
+                std::lock_guard<std::mutex> lk(updateMtx_);
+                updateResult_ = std::move(r);
+            }
+            isCheckingUpdate_.store(false);
+            if (targetHwnd) PostMessageW(targetHwnd, WM_APP_UPDATE_DONE, 0, 0);
+        }
+    }).detach();
 }
 
 void AppWindow::CloseModal() {
@@ -1280,6 +1388,9 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         Invalidate();
         return 0;
     }
+    case WM_APP_UPDATE_DONE:
+        Invalidate();
+        return 0;
     case WM_ACTIVATE:
         if (LOWORD(wp) != WA_INACTIVE && enableAsyncSync_ && !inNativeDialog_) {
             if (GetTickCount64() - lastAutoSyncTick_ > 15000) {

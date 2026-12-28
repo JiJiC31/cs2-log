@@ -1,4 +1,5 @@
 #include "../src/core/app_core.h"
+#include "../src/core/updater.h"
 #include "../src/core/json_min.h"
 #include "../src/core/log_discover.h"
 #include "../src/core/log_parser.h"
@@ -332,6 +333,64 @@ int main() {
             Check(reloadOk && clrOk && fallbackOk, "T1.10_MatchNote_Reload_And_Clear",
                   "reload=" + std::to_string(reloadOk) + " fallback=" + std::to_string(fallbackOk));
         }
+    }
+
+    // T1.11 Orthogonal duration & platform filters
+    {
+        std::string fDir = testDir + "\\dur_filter";
+        fs::create_directories(fs::path(Utf8ToWide(fDir)));
+        std::string fLog = fDir + "\\pwa_76561198000000001_20261228.log";
+        {
+            std::ofstream lf{fs::path(Utf8ToWide(fLog))};
+            lf << "12/28 10:00:00 [Client] Map: \"de_dust2\"\n"
+               << "12/28 10:00:30 Remote Connect (1.2.3.4:27015)\n"
+               << "12/28 10:00:45 [VProf] Summary of 10000 frames and 35 1-second intervals.  (0 frames excluded from analysis.)\n"
+               << "12/28 10:00:45 [VProf] FPS: Avg=500.0, P1=300.0\n"
+               << "12/28 10:00:45 [VProf]           FrameTotal   2.00   3.33    10000   2.00   3.33     3.50   4.00       35   3.50   4.00\n"
+               << "12/28 10:00:45 [Networking] Summary of connection [1.2.3.4:27015]\n"
+               << "12/28 10:00:45 [Networking] Ping histogram: (100 total samples)\n"
+               << "12/28 10:00:45 [Networking]      p50=15\n"
+               << "12/28 10:05:00 [Client] Map: \"de_dust2\"\n"
+               << "12/28 10:05:01 Remote Connect (1.2.3.4:27015)\n"
+               << "12/28 10:08:00 [VProf] Summary of 80000 frames and 180 1-second intervals.  (0 frames excluded from analysis.)\n"
+               << "12/28 10:08:00 [VProf] FPS: Avg=600.0, P1=380.0\n"
+               << "12/28 10:08:00 [VProf]           FrameTotal   1.67   2.63    80000   1.67   2.63     2.80   3.20      180   2.80   3.20\n"
+               << "12/28 10:08:00 [Networking] Summary of connection [1.2.3.4:27015]\n"
+               << "12/28 10:08:00 [Networking] Ping histogram: (100 total samples)\n"
+               << "12/28 10:08:00 [Networking]      p50=16\n"
+               << "12/28 10:10:00 [Client] Map: \"de_mirage\"\n"
+               << "12/28 10:10:01 Remote Connect (1.2.3.4:27015)\n"
+               << "12/28 10:35:00 [VProf] Summary of 500000 frames and 1200 1-second intervals.  (0 frames excluded from analysis.)\n"
+               << "12/28 10:35:00 [VProf] FPS: Avg=650.0, P1=400.0\n"
+               << "12/28 10:35:00 [VProf]           FrameTotal   1.54   2.50   500000   1.54   2.50     2.70   3.10     1200   2.70   3.10\n"
+               << "12/28 10:35:00 [Networking] Summary of connection [1.2.3.4:27015]\n"
+               << "12/28 10:35:00 [Networking] Ping histogram: (100 total samples)\n"
+               << "12/28 10:35:00 [Networking]      p50=17\n";
+        }
+        StatsStore st(fDir + "\\state.json");
+        st.SyncLogDir(fDir, true);
+        auto cAll = st.ListMatches("", "", "pwa", true, std::nullopt, false, 10, 0, "all").size();
+        auto cGe1 = st.ListMatches("", "", "pwa", true, std::nullopt, false, 10, 0, "ge1m").size();
+        auto c1to5 = st.ListMatches("", "", "pwa", true, std::nullopt, false, 10, 0, "1to5m").size();
+        auto cGe5 = st.ListMatches("", "", "pwa", true, std::nullopt, false, 10, 0, "ge5m").size();
+        auto cGe15 = st.ListMatches("", "", "pwa", true, std::nullopt, false, 10, 0, "ge15m").size();
+        auto cSdr = st.ListMatches("", "", "sdr", true, std::nullopt, false, 10, 0, "all").size();
+        Check(cAll == 3 && cGe1 == 2 && c1to5 == 1 && cGe5 == 1 && cGe15 == 1 && cSdr == 0,
+              "T1.11_DurationAndPlatformFilters",
+              "all=" + std::to_string(cAll) + " ge1=" + std::to_string(cGe1) +
+              " 1to5=" + std::to_string(c1to5) + " ge5=" + std::to_string(cGe5) + " ge15=" + std::to_string(cGe15));
+    }
+
+    // T1.12 SemVer parsing, comparison & redirect tag extraction (pure offline)
+    {
+        bool okVer = AppUpdater::IsNewerVersion("v2.10.0", "2.2.0") &&
+                     AppUpdater::IsNewerVersion("v2.0.3", "2.0.2") &&
+                     !AppUpdater::IsNewerVersion("v2.0.2", "2.0.2") &&
+                     !AppUpdater::IsNewerVersion("v2.0.1", "2.0.2") &&
+                     !AppUpdater::IsNewerVersion("invalid", "2.0.2");
+        std::string t1 = AppUpdater::ExtractTagFromLocation("https://gitee.com/JiJiC31/cs2-log/releases/tag/v2.0.1");
+        std::string t2 = AppUpdater::ExtractTagFromLocation("https://github.com/JiJiC31/cs2-log/releases/tag/v2.1.0?foo=1");
+        Check(okVer && t1 == "v2.0.1" && t2 == "v2.1.0", "T1.12_UpdaterSemVerAndLocation", t1 + " | " + t2);
     }
 
     fs::remove_all(fs::path(Utf8ToWide(testDir)));

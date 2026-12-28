@@ -139,7 +139,7 @@ bool ExportMatchShareCardPng(const MatchRecord& m, const std::string& outPath, b
         }
     }
 
-    gfx.DrawTextStr("CS2Log v2.0.1 · 本地日志离线生成", D2D1::RectF(pad, H - 76, W - pad, H - 34), 22, 400, p.text_muted, TextAlign::Right);
+    gfx.DrawTextStr("CS2Log v2.0.2 · 本地日志离线生成", D2D1::RectF(pad, H - 76, W - pad, H - 34), 22, 400, p.text_muted, TextAlign::Right);
     gfx.EndFrameAndBlit(nullptr);
     bool ok = gfx.SaveLastBufferToPng(outPath);
     gfx.Shutdown();

@@ -33,7 +33,7 @@ jobs:
       - name: Run C++ unit tests & smoke checks
         shell: pwsh
         run: |
-          cl.exe /nologo /std:c++20 /EHsc /O1 /MT /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I cpp/src cpp/src/core/json_min.cpp cpp/src/core/log_discover.cpp cpp/src/core/log_parser.cpp cpp/src/core/hardware.cpp cpp/src/core/presentation.cpp cpp/src/core/store.cpp cpp/src/core/app_core.cpp cpp/tests/unit_tests.cpp /Fe:unit_tests.exe /link advapi32.lib user32.lib gdi32.lib ole32.lib
+          cl.exe /nologo /std:c++20 /EHsc /O1 /MT /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I cpp/src cpp/src/core/json_min.cpp cpp/src/core/log_discover.cpp cpp/src/core/log_parser.cpp cpp/src/core/hardware.cpp cpp/src/core/presentation.cpp cpp/src/core/updater.cpp cpp/src/core/store.cpp cpp/src/core/app_core.cpp cpp/tests/unit_tests.cpp /Fe:unit_tests.exe /link advapi32.lib user32.lib gdi32.lib ole32.lib
           if ($LASTEXITCODE -ne 0) { exit 1 }
           .\unit_tests.exe
           if ($LASTEXITCODE -ne 0) { exit 1 }
