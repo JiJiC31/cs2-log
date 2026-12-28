@@ -285,6 +285,55 @@ int main() {
         Check(okPr && okOff, "T1.8_AiPrompt_Quality", "online_ok=" + std::to_string(okPr) + " offline_ok=" + std::to_string(okOff));
     }
 
+    // T1.9 Match note persistence across force resync, UTF-8 safe truncation, AI prompt & auto_mode detection
+    {
+        std::string noteDir = testDir + "\\note_test";
+        fs::create_directories(fs::path(Utf8ToWide(noteDir)));
+        std::string logFile = noteDir + "\\console.log";
+        {
+            std::ofstream lf{fs::path(Utf8ToWide(logFile))};
+            lf << "12/28 09:04:13 [EngineServiceManager] Mounting addon '3240880604'\n"
+               << "12/28 09:04:14 [Client] Map: \"de_dust2\"\n"
+               << "12/28 09:04:14 [Server] Created physics for benchmark_mainmap\n"
+               << "12/28 09:06:25 [VProf] Summary of 96043 frames and 123 1-second intervals.  (10902 frames excluded from analysis.)\n"
+               << "12/28 09:06:25 [VProf] FPS: Avg=783.8, P1=350.5\n"
+               << "12/28 09:06:25 [VProf]           FrameTotal   1.28   2.85    96043   1.28   2.85     3.05   5.95      123   3.05   5.95\n"
+               << "12/28 09:06:25 [VProf] VProfLite stopped.\n";
+        }
+        std::string statePath = noteDir + "\\state.json";
+        {
+            StatsStore st(statePath);
+            st.SyncLogDir(noteDir, true);
+            auto list = st.ListMatches("", "", "", false, std::nullopt, false, 10, 0);
+            bool autoOk = (list.size() == 1 && list[0].auto_mode == "Benchmark" &&
+                           MatchPresentation::EffectiveNote(list[0]) == "Benchmark");
+            bool setOk = list.size() == 1 && st.SetMatchNote(list[0].match_uid, "  死斗 · 开OBS  ");
+            // Force resync must preserve user_note
+            st.SyncLogDir(noteDir, true);
+            auto list2 = st.ListMatches("", "", "", false, std::nullopt, false, 10, 0);
+            bool keepAfterResync = (list2.size() == 1 && list2[0].user_note == "死斗 · 开OBS" &&
+                                    MatchPresentation::EffectiveNote(list2[0]) == "死斗 · 开OBS");
+            std::string pr = list2.size() == 1 ? MatchPresentation::BuildAiPrompt(list2[0], nullptr, nullptr) : "";
+            std::string txt = list2.size() == 1 ? MatchPresentation::BuildShortTextSummary(list2[0], nullptr) : "";
+            bool linkOk = pr.find("用户备注：死斗 · 开OBS") != std::string::npos &&
+                          txt.find("死斗 · 开OBS") != std::string::npos;
+            Check(autoOk && setOk && keepAfterResync && linkOk, "T1.9_MatchNote_Persist_And_AutoMode",
+                  "auto=" + std::to_string(autoOk) + " keep=" + std::to_string(keepAfterResync) + " link=" + std::to_string(linkOk));
+        }
+        // Reopen from disk and clear note
+        {
+            StatsStore st2(statePath);
+            auto list3 = st2.ListMatches("", "", "", false, std::nullopt, false, 10, 0);
+            bool reloadOk = (list3.size() == 1 && list3[0].user_note == "死斗 · 开OBS");
+            bool clrOk = list3.size() == 1 && st2.SetMatchNote(list3[0].match_uid, "   ");
+            auto list4 = st2.ListMatches("", "", "", false, std::nullopt, false, 10, 0);
+            bool fallbackOk = (list4.size() == 1 && list4[0].user_note.empty() &&
+                               MatchPresentation::EffectiveNote(list4[0]) == "Benchmark");
+            Check(reloadOk && clrOk && fallbackOk, "T1.10_MatchNote_Reload_And_Clear",
+                  "reload=" + std::to_string(reloadOk) + " fallback=" + std::to_string(fallbackOk));
+        }
+    }
+
     fs::remove_all(fs::path(Utf8ToWide(testDir)));
     std::printf("\nSUMMARY: %s (fails=%d)\n", g_fails == 0 ? "ALL PASS" : "FAILED", g_fails);
     return g_fails == 0 ? 0 : 1;

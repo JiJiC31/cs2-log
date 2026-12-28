@@ -165,6 +165,7 @@ JsonValue MatchToJson(const MatchRecord& m) {
     o.obj["mode_tag"] = JsonValue::Str(m.mode_tag);
     o.obj["source_tag"] = JsonValue::Str(m.source_tag);
     PutStrOrNull(o, "sdr_dc", m.sdr_dc);
+    PutStrOrNull(o, "auto_mode", m.auto_mode);
     o.obj["total_frames"] = JsonValue::Int(m.total_frames);
     o.obj["valid_sec"] = JsonValue::Int(m.valid_sec);
     o.obj["excluded_frames"] = JsonValue::Int(m.excluded_frames);
@@ -247,6 +248,7 @@ MatchRecord JsonToMatch(const JsonValue& o) {
     m.mode_tag = GetStr(o, "mode_tag");
     m.source_tag = GetStr(o, "source_tag");
     m.sdr_dc = GetStr(o, "sdr_dc");
+    m.auto_mode = GetStr(o, "auto_mode");
     m.total_frames = GetInt(o, "total_frames");
     m.valid_sec = GetInt(o, "valid_sec");
     m.excluded_frames = GetInt(o, "excluded_frames");
@@ -313,6 +315,13 @@ MatchRecord JsonToMatch(const JsonValue& o) {
 JsonValue StateToJson(const PersistedState& st) {
     JsonValue o = JsonValue::Obj();
     o.obj["settings"] = JsonValue::Obj();
+    JsonValue notesObj = JsonValue::Obj();
+    for (const auto& kv : st.match_notes) {
+        if (!kv.first.empty() && !kv.second.empty()) {
+            notesObj.obj[kv.first] = JsonValue::Str(kv.second);
+        }
+    }
+    o.obj["match_notes"] = std::move(notesObj);
     JsonValue msArr = JsonValue::Arr();
     for (const auto& ms : st.milestones) {
         JsonValue mo = JsonValue::Obj();
@@ -364,6 +373,13 @@ bool JsonToState(const JsonValue& o, PersistedState& st) {
     st = PersistedState();
     if (const JsonValue* s = o.Get("settings"); s && s->IsObj()) {
         for (const auto& kv : s->obj) if (kv.second.IsStr()) st.settings[ToLower(kv.first)] = kv.second.sval;
+    }
+    if (const JsonValue* mn = o.Get("match_notes"); mn && mn->IsObj()) {
+        for (const auto& kv : mn->obj) {
+            if (kv.second.IsStr() && !kv.first.empty() && !kv.second.sval.empty()) {
+                st.match_notes[kv.first] = kv.second.sval;
+            }
+        }
     }
     if (const JsonValue* ms = o.Get("milestones"); ms && ms->IsArr()) {
         for (const auto& mo : ms->arr) {
@@ -419,6 +435,8 @@ MatchRecord MakeLightSummaryCopy(const MatchRecord& src) {
     m.mode_tag = src.mode_tag;
     m.source_tag = src.source_tag;
     m.sdr_dc = src.sdr_dc;
+    m.auto_mode = src.auto_mode;
+    m.user_note = src.user_note;
     m.total_frames = src.total_frames;
     m.valid_sec = src.valid_sec;
     m.excluded_frames = src.excluded_frames;
@@ -714,6 +732,8 @@ void StatsStore::RebuildIndexLocked() {
                 else if (LogDiscover::IsPwaLogFile(m.filename)) m.source_tag = "pwa";
                 else m.source_tag = "console";
             }
+            auto itNote = state_.match_notes.find(m.match_uid);
+            m.user_note = (itNote != state_.match_notes.end()) ? itNote->second : std::string();
 
             auto it = matchesByUid_.find(m.match_uid);
             if (it != matchesByUid_.end()) {
@@ -1151,6 +1171,43 @@ bool StatsStore::DeleteMilestone(int id) {
         }
     }
     return false;
+}
+
+bool StatsStore::SetMatchNote(const std::string& matchUid, const std::string& note) {
+    if (matchUid.empty()) return false;
+    std::string clean;
+    clean.reserve(std::min<size_t>(note.size(), 96));
+    bool prevSpace = true;
+    for (unsigned char ch : note) {
+        if (ch == '\r' || ch == '\n' || ch == '\t') ch = ' ';
+        if (ch == ' ') {
+            if (!prevSpace) { clean.push_back(' '); prevSpace = true; }
+        } else {
+            clean.push_back((char)ch);
+            prevSpace = false;
+        }
+    }
+    while (!clean.empty() && clean.back() == ' ') clean.pop_back();
+    // Trim safely to <= 64 UTF-8 bytes without splitting multi-byte characters
+    if (clean.size() > 64) {
+        size_t cut = 64;
+        while (cut > 0 && ((unsigned char)clean[cut] & 0xC0) == 0x80) cut--;
+        clean.resize(cut);
+        while (!clean.empty() && clean.back() == ' ') clean.pop_back();
+    }
+
+    std::lock_guard<std::mutex> lk(mtx_);
+    if (clean.empty()) {
+        state_.match_notes.erase(matchUid);
+    } else {
+        state_.match_notes[matchUid] = clean;
+    }
+    for (auto& kv : state_.files) {
+        for (auto& m : kv.second.matches) {
+            if (m.match_uid == matchUid) m.user_note = clean;
+        }
+    }
+    return SaveLocked();
 }
 
 } // namespace cs2log

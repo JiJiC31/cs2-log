@@ -51,6 +51,7 @@ public:
     bool UpdateMilestone(int id, const std::string& eventDate, const std::string& title,
                          const std::string& category, const std::string& note);
     bool DeleteMilestone(int id);
+    bool SetMatchNote(const std::string& matchUid, const std::string& note);
 
 private:
     void Load();

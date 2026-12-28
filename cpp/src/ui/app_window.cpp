@@ -67,10 +67,18 @@ bool AppWindow::Create(HINSTANCE hInst, bool showWindow, bool isLight) {
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     int waW = wa.right - wa.left;
     int waH = wa.bottom - wa.top;
-    int w = std::min(1180, std::max(960, waW - 40));
-    int h = std::min(780, std::max(640, waH - 40));
-    int x = wa.left + (waW - w) / 2;
-    int y = wa.top + (waH - h) / 2;
+    HDC sdc = GetDC(nullptr);
+    float initScale = sdc ? (float)GetDeviceCaps(sdc, LOGPIXELSX) / 96.0f : 1.0f;
+    if (sdc) ReleaseDC(nullptr, sdc);
+    if (initScale < 1.0f) initScale = 1.0f;
+    int targetW = (int)std::lround(1180.0f * initScale);
+    int targetH = (int)std::lround(780.0f * initScale);
+    int minInitW = (int)std::lround(1056.0f * initScale);
+    int minInitH = (int)std::lround(660.0f * initScale);
+    int w = std::min(targetW, std::max(std::min(minInitW, waW - 24), waW - 40));
+    int h = std::min(targetH, std::max(std::min(minInitH, waH - 24), waH - 40));
+    int x = wa.left + std::max(0, (waW - w) / 2);
+    int y = wa.top + std::max(0, (waH - h) / 2);
 
     hwnd_ = CreateWindowExW(
         0, wc.lpszClassName, L"CS2Log", WS_OVERLAPPEDWINDOW,
@@ -101,6 +109,15 @@ bool AppWindow::Create(HINSTANCE hInst, bool showWindow, bool isLight) {
 int AppWindow::RunMessageLoop() {
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN) {
+            if (msg.wParam == VK_ESCAPE) {
+                if (dropdown_) { dropdown_.reset(); Invalidate(); continue; }
+                if (modal_ != ModalType::None) { CloseModal(); continue; }
+            } else if (msg.wParam == VK_RETURN && modal_ == ModalType::MatchNote) {
+                SubmitMatchNote(false);
+                continue;
+            }
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -649,8 +666,8 @@ void AppWindow::SortMatchesCache() {
 
 // ---------------- Shared UI Primitives ----------------
 void AppWindow::RegisterHit(D2D1_RECT_F r, const std::string& id, std::function<void()> onClick,
-                            const std::string& tip, bool overlay) {
-    hits_.push_back({ r, id, tip, std::move(onClick), overlay });
+                            const std::string& tip, bool overlay, std::function<void()> onRightClick) {
+    hits_.push_back({ r, id, tip, std::move(onClick), overlay, std::move(onRightClick) });
 }
 
 void AppWindow::DrawButton(D2DEngine& gfx, const Palette& p, D2D1_RECT_F r, const std::string& id,
@@ -1040,6 +1057,40 @@ void AppWindow::OpenMilestoneModal(const Milestone* editMs) {
     Invalidate();
 }
 
+void AppWindow::OpenMatchNoteModal(const MatchRecord& m) {
+    if (m.match_uid.empty()) return;
+    dropdown_.reset();
+    DestroyModalEditControls();
+    modal_ = ModalType::MatchNote;
+    modalError_.clear();
+    editNoteMatchUid_ = m.match_uid;
+    editNoteHasUserNote_ = !m.user_note.empty();
+    editNoteSubtitle_ = MatchPresentation::FmtShortTime(m.ended_at) + " · " +
+                        MatchPresentation::MapZh(m.map_name) + " · " +
+                        MatchPresentation::FormatModeWithSource(m);
+    SyncModalEditControls();
+    SetEditTextUtf8(hEditMsNote_, m.user_note);
+    if (hEditMsNote_) {
+        SetFocus(hEditMsNote_);
+        SendMessageW(hEditMsNote_, EM_SETSEL, 0, -1);
+    }
+    Invalidate();
+}
+
+void AppWindow::SubmitMatchNote(bool clearNote) {
+    if (editNoteMatchUid_.empty()) { CloseModal(); return; }
+    std::string text = clearNote ? std::string() : GetEditTextUtf8(hEditMsNote_);
+    bool ok = core_.store.SetMatchNote(editNoteMatchUid_, text);
+    if (!ok) {
+        modalError_ = "保存失败：" + core_.store.GetLastSaveError();
+        Invalidate();
+        return;
+    }
+    ReloadAllData(true);
+    CloseModal();
+    ShowToast(text.empty() ? "已清空对局备注" : "已保存对局备注");
+}
+
 void AppWindow::CloseModal() {
     modal_ = ModalType::None;
     modalError_.clear();
@@ -1097,6 +1148,17 @@ void AppWindow::SyncModalEditControls() {
         } else {
             MoveWindow(hEditMsNote_, px(ex), px(yNote), px(ew), px(24), TRUE);
         }
+    } else if (modal_ == ModalType::MatchNote) {
+        float mw = 440.0f, mh = 276.0f;
+        float mx = (winW_ - mw) * 0.5f, my = (winH_ - mh) * 0.5f;
+        float ex = mx + 28.0f, ey = my + 87.0f, ew = mw - 56.0f;
+        if (!hEditMsNote_) {
+            hEditMsNote_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                px(ex), px(ey), px(ew), px(24), hwnd_, (HMENU)3005, GetModuleHandleW(nullptr), nullptr);
+            SendMessageW(hEditMsNote_, WM_SETFONT, (WPARAM)hEditFont_, TRUE);
+        } else {
+            MoveWindow(hEditMsNote_, px(ex), px(ey), px(ew), px(24), TRUE);
+        }
     }
     modalEditsCreated_ = true;
 }
@@ -1147,8 +1209,27 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_GETMINMAXINFO: {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-        mmi->ptMinTrackSize.x = (LONG)(900.0f * gfx_.DpiScale());
-        mmi->ptMinTrackSize.y = (LONG)(600.0f * gfx_.DpiScale());
+        float s = gfx_.DpiScale();
+        RECT rc{ 0, 0, (LONG)std::lround(1040.0f * s), (LONG)std::lround(620.0f * s) };
+        DWORD style = hwnd_ ? (DWORD)GetWindowLongW(hwnd_, GWL_STYLE) : WS_OVERLAPPEDWINDOW;
+        DWORD exStyle = hwnd_ ? (DWORD)GetWindowLongW(hwnd_, GWL_EXSTYLE) : 0;
+        AdjustWindowRectEx(&rc, style, FALSE, exStyle);
+        LONG minW = rc.right - rc.left;
+        LONG minH = rc.bottom - rc.top;
+        // Clamp to current monitor work area so tiny displays never get an oversized window
+        HMONITOR hMon = hwnd_ ? MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST) : nullptr;
+        if (hMon) {
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            if (GetMonitorInfoW(hMon, &mi)) {
+                LONG maxW = std::max<LONG>(640, (mi.rcWork.right - mi.rcWork.left) - 16);
+                LONG maxH = std::max<LONG>(480, (mi.rcWork.bottom - mi.rcWork.top) - 16);
+                if (minW > maxW) minW = maxW;
+                if (minH > maxH) minH = maxH;
+            }
+        }
+        mmi->ptMinTrackSize.x = minW;
+        mmi->ptMinTrackSize.y = minH;
         return 0;
     }
     case WM_DPICHANGED: {
@@ -1365,6 +1446,20 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
             Invalidate();
         }
         return 0;
+    case WM_RBUTTONUP: {
+        if (modal_ != ModalType::None || dropdown_) return 0;
+        float x = (float)GET_X_LPARAM(lp) / gfx_.DpiScale();
+        float y = (float)GET_Y_LPARAM(lp) / gfx_.DpiScale();
+        for (int i = (int)hits_.size() - 1; i >= 0; i--) {
+            if (hits_[(size_t)i].is_overlay) continue;
+            if (PtInRectF(hits_[(size_t)i].rect, x, y) && hits_[(size_t)i].on_right_click) {
+                auto cb = hits_[(size_t)i].on_right_click;
+                cb();
+                return 0;
+            }
+        }
+        return 0;
+    }
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };

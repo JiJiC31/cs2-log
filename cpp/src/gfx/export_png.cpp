@@ -45,6 +45,8 @@ bool ExportMatchShareCardPng(const MatchRecord& m, const std::string& outPath, b
     std::string metaLine = (m.ended_at.size() >= 16 ? m.ended_at.substr(0, 16) : m.ended_at) +
                            "  ·  " + MatchPresentation::FmtDur(m.valid_sec) +
                            "  ·  " + MatchPresentation::FormatModeWithSource(m);
+    std::string effNote = MatchPresentation::EffectiveNote(m);
+    if (!effNote.empty()) metaLine += "  ·  " + effNote;
     gfx.DrawTextStr(metaLine, D2D1::RectF(pad, 268, W - pad, 316), 28, 400, p.text_sec);
 
     // 4-Column KPI card
@@ -137,7 +139,7 @@ bool ExportMatchShareCardPng(const MatchRecord& m, const std::string& outPath, b
         }
     }
 
-    gfx.DrawTextStr("CS2Log v2.0 · 本地日志离线生成", D2D1::RectF(pad, H - 76, W - pad, H - 34), 22, 400, p.text_muted, TextAlign::Right);
+    gfx.DrawTextStr("CS2Log v2.0.1 · 本地日志离线生成", D2D1::RectF(pad, H - 76, W - pad, H - 34), 22, 400, p.text_muted, TextAlign::Right);
     gfx.EndFrameAndBlit(nullptr);
     bool ok = gfx.SaveLastBufferToPng(outPath);
     gfx.Shutdown();

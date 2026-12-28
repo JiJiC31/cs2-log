@@ -385,6 +385,7 @@ struct PendingMatch {
     LaunchInfo launch;
     std::string map_name;
     std::string server_ip;
+    std::string auto_mode;
     VProfInfo vprof;
 };
 
@@ -669,6 +670,7 @@ MatchRecord FinalizeMatch(
     const LaunchInfo& launch,
     const std::string& mapName,
     const std::string& serverIp,
+    const std::string& autoMode,
     const VProfInfo& vprof,
     const NetInfo* netPtr)
 {
@@ -776,6 +778,7 @@ MatchRecord FinalizeMatch(
     m.mode_tag = modeTag;
     m.source_tag = sourceTag;
     m.sdr_dc = sdrDc;
+    m.auto_mode = autoMode;
     m.total_frames = totalFrames;
     m.valid_sec = validSec;
     m.excluded_frames = vprof.excluded_frames;
@@ -836,7 +839,7 @@ void AddParsedEntry(std::vector<ParsedMatchEntry>& entries, MatchRecord rec, con
 void FlushPending(std::optional<PendingMatch>& pending, const std::string& filename, const std::string& fallbackSid, std::vector<ParsedMatchEntry>& entries) {
     if (!pending) return;
     std::string sid = !pending->steam_id.empty() ? pending->steam_id : fallbackSid;
-    MatchRecord rec = FinalizeMatch(filename, sid, pending->launch, pending->map_name, pending->server_ip, pending->vprof, nullptr);
+    MatchRecord rec = FinalizeMatch(filename, sid, pending->launch, pending->map_name, pending->server_ip, pending->auto_mode, pending->vprof, nullptr);
     AddParsedEntry(entries, std::move(rec), pending->vprof);
     pending.reset();
 }
@@ -928,6 +931,7 @@ std::vector<MatchRecord> LogParser::ParseLogFile(const std::string& filepath) {
     std::string currentMap;
     std::string currentServerIp;
     std::string pendingRemoteIp;
+    std::string currentAutoMode;
     bool expectCmdline = false;
 
     std::optional<NetInfo> pendingNet;
@@ -972,6 +976,7 @@ std::vector<MatchRecord> LogParser::ParseLogFile(const std::string& filepath) {
             currentMap.clear();
             currentServerIp.clear();
             pendingRemoteIp.clear();
+            currentAutoMode.clear();
             pendingNet.reset();
             continue;
         }
@@ -994,6 +999,7 @@ std::vector<MatchRecord> LogParser::ParseLogFile(const std::string& filepath) {
                     currentMap.clear();
                     currentServerIp.clear();
                     pendingRemoteIp.clear();
+                    currentAutoMode.clear();
                     pendingNet.reset();
                     continue;
                 }
@@ -1067,6 +1073,19 @@ std::vector<MatchRecord> LogParser::ParseLogFile(const std::string& filepath) {
             }
         }
 
+        // Deterministic mode hints from CS2 engine logs (no guessing; user_note always overrides)
+        if (body.find("addon='3240880604'") != std::string::npos ||
+            body.find("addon '3240880604'") != std::string::npos ||
+            body.find("benchmark_mainmap") != std::string::npos ||
+            body.find("fpsheavenbenchmark.cfg") != std::string::npos) {
+            currentAutoMode = "Benchmark";
+        } else if (currentAutoMode != "Benchmark" && body.find("execing gamemode_") != std::string::npos) {
+            if (body.find("gamemode_deathmatch.cfg") != std::string::npos) currentAutoMode = "死斗";
+            else if (body.find("gamemode_competitive2v2.cfg") != std::string::npos) currentAutoMode = "搭档";
+            else if (body.find("gamemode_casual.cfg") != std::string::npos) currentAutoMode = "休闲";
+            else if (body.find("gamemode_armsrace.cfg") != std::string::npos) currentAutoMode = "军备竞赛";
+        }
+
         if (body.find("[Client] Map: \"") != std::string::npos) {
             size_t pMap = body.find("[Client] Map: \"");
             size_t q1 = pMap + 15;
@@ -1075,6 +1094,7 @@ std::vector<MatchRecord> LogParser::ParseLogFile(const std::string& filepath) {
                 std::string mapVal = Trim(body.substr(q1, q2 - q1));
                 if (!mapVal.empty() && mapVal != "<empty>") {
                     FlushPending(pendingMatch, filename, currentSteamId, entries);
+                    if (!currentMap.empty() && currentMap != mapVal) currentAutoMode.clear();
                     currentMap = mapVal;
                     if (!pendingRemoteIp.empty()) {
                         currentServerIp = pendingRemoteIp;
@@ -1087,6 +1107,7 @@ std::vector<MatchRecord> LogParser::ParseLogFile(const std::string& filepath) {
                     FlushPending(pendingMatch, filename, currentSteamId, entries);
                     currentMap.clear();
                     currentServerIp.clear();
+                    currentAutoMode.clear();
                     pendingNet.reset();
                 }
                 continue;
@@ -1097,7 +1118,7 @@ std::vector<MatchRecord> LogParser::ParseLogFile(const std::string& filepath) {
             NetInfo netData = ParseNetworkingBlock(reader, rawLine);
             if (pendingMatch) {
                 std::string sid = !pendingMatch->steam_id.empty() ? pendingMatch->steam_id : currentSteamId;
-                MatchRecord rec = FinalizeMatch(filename, sid, pendingMatch->launch, pendingMatch->map_name, pendingMatch->server_ip, pendingMatch->vprof, &netData);
+                MatchRecord rec = FinalizeMatch(filename, sid, pendingMatch->launch, pendingMatch->map_name, pendingMatch->server_ip, pendingMatch->auto_mode, pendingMatch->vprof, &netData);
                 AddParsedEntry(entries, std::move(rec), pendingMatch->vprof);
                 pendingMatch.reset();
                 pendingNet.reset();
@@ -1113,13 +1134,15 @@ std::vector<MatchRecord> LogParser::ParseLogFile(const std::string& filepath) {
             if (vprof) {
                 FlushPending(pendingMatch, filename, currentSteamId, entries);
                 LaunchInfo snap = launch;
+                std::string am = currentAutoMode;
+                currentAutoMode.clear();
                 if (pendingNet) {
-                    MatchRecord rec = FinalizeMatch(filename, currentSteamId, snap, currentMap, currentServerIp, *vprof, &(*pendingNet));
+                    MatchRecord rec = FinalizeMatch(filename, currentSteamId, snap, currentMap, currentServerIp, am, *vprof, &(*pendingNet));
                     AddParsedEntry(entries, std::move(rec), *vprof);
                     pendingNet.reset();
                     currentServerIp.clear();
                 } else {
-                    pendingMatch = PendingMatch{ currentSteamId, snap, currentMap, currentServerIp, std::move(*vprof) };
+                    pendingMatch = PendingMatch{ currentSteamId, snap, currentMap, currentServerIp, am, std::move(*vprof) };
                 }
             }
             continue;

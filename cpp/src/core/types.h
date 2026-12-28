@@ -56,6 +56,8 @@ struct MatchRecord {
     std::string mode_tag;
     std::string source_tag;
     std::string sdr_dc;
+    std::string auto_mode;
+    std::string user_note;
     int total_frames = 0;
     int valid_sec = 0;
     int excluded_frames = 0;
@@ -210,6 +212,7 @@ struct CachedLogFile {
 
 struct PersistedState {
     std::unordered_map<std::string, std::string> settings;
+    std::unordered_map<std::string, std::string> match_notes;
     std::vector<Milestone> milestones;
     int next_milestone_id = 1;
     int next_match_id = 1;

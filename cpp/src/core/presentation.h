@@ -20,6 +20,7 @@ public:
     static std::string MapZh(const std::string& code);
     static std::string ModeLabel(const std::string& mode);
     static std::string FormatModeWithSource(const MatchRecord& m);
+    static std::string EffectiveNote(const MatchRecord& m);
     static std::string SourceLabel(const std::string& source);
     static std::string SdrRegionLabel(const std::string& dc);
     static std::string VprofZh(const std::string& name);

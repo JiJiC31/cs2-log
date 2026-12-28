@@ -83,6 +83,11 @@ std::string MatchPresentation::FormatModeWithSource(const MatchRecord& m) {
     return ModeLabel(m.mode_tag);
 }
 
+std::string MatchPresentation::EffectiveNote(const MatchRecord& m) {
+    if (!m.user_note.empty()) return m.user_note;
+    return m.auto_mode;
+}
+
 std::string MatchPresentation::SourceLabel(const std::string& source) {
     if (source.empty()) return "-";
     static const std::unordered_map<std::string, std::string> kSrc = {
@@ -278,6 +283,8 @@ std::string MatchPresentation::BuildShortTextSummary(const MatchRecord& m, const
     head.push_back(FmtDur(m.valid_sec));
     std::string mt = FormatModeWithSource(m);
     if (!mt.empty()) head.push_back(mt);
+    std::string note = EffectiveNote(m);
+    if (!note.empty()) head.push_back(note);
 
     std::string fps = "帧数：平均 " + FmtNum(m.avg_fps, 0) + " / 1% Low " + FmtNum(m.p1_fps, 0) + " / 0.1% Low " + FmtNum(m.p01_fps_est, 0);
     if (m.p1_fps > 0 && m.p01_fps_est) {
@@ -401,6 +408,11 @@ std::string MatchPresentation::BuildAiPrompt(const MatchRecord& m, const Hardwar
     lines.push_back("");
     lines.push_back("## 本局概况与核心帧率");
     lines.push_back("- 时间：" + (m.ended_at.empty() ? "-" : m.ended_at) + " | 地图：" + MapZh(m.map_name) + " (" + (m.map_name.empty() ? "-" : m.map_name) + ") | 时长：" + FmtDur(m.valid_sec) + "（" + FormatModeWithSource(m) + "）");
+    if (!m.user_note.empty()) {
+        lines.push_back("- 用户备注：" + m.user_note + "（排障及对比同图基线时请务必考虑该场景/玩法差异，例如死斗、录屏或画质测试）");
+    } else if (!m.auto_mode.empty()) {
+        lines.push_back("- 日志识别模式：" + m.auto_mode);
+    }
     lines.push_back("- 采样帧数：" + std::to_string(m.total_frames) + " 有效帧（排除菜单/加载 " + std::to_string(m.excluded_frames) + " 帧）");
     lines.push_back("- 平均帧：" + FmtNum(m.avg_fps, 1) + " FPS（帧时间 " + FmtNum(m.frame_avg_ms, 2) + " ms）");
     lines.push_back("- 1% Low：" + FmtNum(m.p1_fps, 1) + " FPS（P99 帧时间 " + FmtNum(m.frame_p99_ms, 2) + " ms）");

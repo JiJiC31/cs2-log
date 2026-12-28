@@ -72,7 +72,34 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
     std::string meta = (m.ended_at.size() >= 16 ? m.ended_at.substr(0, 16) : m.ended_at) +
                        " · " + MatchPresentation::FmtDur(m.valid_sec) +
                        " · " + MatchPresentation::FormatModeWithSource(m);
-    gfx.DrawTextStr(meta, D2D1::RectF(x0, y + 34.0f, x0 + cw - 120.0f, y + 54.0f), 13.0f, 400, p.text_sec);
+    float metaW = gfx.MeasureTextWidth(meta, 13.0f, 400);
+    gfx.DrawTextStr(meta, D2D1::RectF(x0, y + 34.0f, x0 + metaW + 8.0f, y + 54.0f), 13.0f, 400, p.text_sec);
+
+    // Subtle inline match note chip right after metadata
+    {
+        std::string effNote = MatchPresentation::EffectiveNote(m);
+        bool hasUser = !m.user_note.empty();
+        std::string noteLbl = hasUser ? m.user_note : (!effNote.empty() ? (effNote + " · 改备注") : "+ 备注");
+        float nw = std::min(220.0f, gfx.MeasureTextWidth(noteLbl, 12.0f, 400) + 18.0f);
+        float nx = x0 + metaW + 12.0f;
+        float maxRight = x0 + cw - 118.0f;
+        if (nx + 52.0f < maxRight) {
+            if (nx + nw > maxRight) nw = maxRight - nx;
+            D2D1_RECT_F nr = D2D1::RectF(nx, y + 33.0f, nx + nw, y + 55.0f);
+            bool hov = IsHovered("btn_match_note");
+            if (hasUser || !effNote.empty() || hov) {
+                gfx.FillRoundRect(nr, 4.0f, hov ? p.surface_hover : p.surface);
+                gfx.StrokeRoundRect(nr, 4.0f, hov ? p.border_strong : p.border);
+            }
+            D2D1_COLOR_F nc = hasUser ? p.text : (hov ? p.text : p.text_muted);
+            gfx.DrawTextStr(noteLbl, D2D1::RectF(nr.left + 8.0f, nr.top, nr.right - 8.0f, nr.bottom), 12.0f, 400, nc);
+            MatchRecord copyM = m;
+            std::string tip = hasUser ? ("备注：" + m.user_note + "（点击编辑或清空）")
+                            : (!effNote.empty() ? ("日志自动识别：" + effNote + "（点击自定义备注）")
+                                                : "给这局加备注（如死斗、回防、开录屏等）");
+            RegisterHit(nr, "btn_match_note", [this, copyM]() { OpenMatchNoteModal(copyM); }, tip);
+        }
+    }
     y += 66.0f;
 
     // Alert bar if abnormal
@@ -346,21 +373,39 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
     });
     y += 34.0f;
 
-    // Columns (9 columns: Time, Map, Mode/Source, Duration, Avg, 1% Low, 0.1% Low, Ping/Loss, Status)
-    float fixedSum = 112 + 84 + 86 + 82 + 82 + 86 + 124;
-    float remW = std::max(220.0f, cw - fixedSum - 20.0f);
-    float colW[9] = { 112, remW * 0.44f, 84, 86, 82, 82, 86, 124, remW * 0.56f };
-    float colX[9];
+    // Columns (10 columns: Time, Map, Mode/Source, Note, Duration, Avg, 1% Low, 0.1% Low, Ping/Loss, Status)
+    // Guaranteed to fit within cw - 20 without clipping past the right edge
+    float innerW = std::max(320.0f, cw - 20.0f);
+    float fixedSum = 92 + 68 + 68 + 60 + 62 + 68 + 96; // 514
+    float colW[10];
+    if (innerW >= fixedSum + 280.0f) {
+        float remW = innerW - fixedSum;
+        colW[0] = 92;
+        colW[1] = remW * 0.24f; // Map
+        colW[2] = 68;           // Type
+        colW[3] = remW * 0.26f; // Note (independent column!)
+        colW[4] = 68;           // Duration
+        colW[5] = 60;           // Avg
+        colW[6] = 62;           // 1% Low
+        colW[7] = 68;           // 0.1% Low
+        colW[8] = 96;           // Ping / Loss
+        colW[9] = remW * 0.50f; // Status (clean, uncrowded)
+    } else {
+        float base[10] = { 92, 68, 68, 72, 68, 60, 62, 68, 96, 140 };
+        float sumB = 794.0f;
+        for (int i = 0; i < 10; i++) colW[i] = innerW * (base[i] / sumB);
+    }
+    float colX[10];
     colX[0] = x0 + 10.0f;
-    for (int i = 1; i < 9; i++) colX[i] = colX[i - 1] + colW[i - 1];
+    for (int i = 1; i < 10; i++) colX[i] = colX[i - 1] + colW[i - 1];
 
-    const char* hdr[9] = { "时间", "地图", "类型", "时长", "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包", "状态" };
-    TextAlign alg[9] = { TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Left };
-    for (int i = 0; i < 9; i++) {
-        float lx = colX[i] + (i == 8 ? 24.0f : 0.0f);
+    const char* hdr[10] = { "时间", "地图", "类型", "备注", "时长", "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包", "状态" };
+    TextAlign alg[10] = { TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Left };
+    for (int i = 0; i < 10; i++) {
+        float lx = colX[i] + (i == 9 ? 16.0f : (i == 3 ? 6.0f : 0.0f));
         D2D1_RECT_F hr = D2D1::RectF(lx, y, colX[i] + colW[i], y + 28.0f);
         gfx.DrawTextStr(hdr[i], hr, 12.5f, 400, p.text_muted, alg[i]);
-        if (i == 6) RegisterHit(hr, "rec_p01_tip", nullptr, kLowFpsTip);
+        if (i == 7) RegisterHit(hr, "rec_p01_tip", nullptr, kLowFpsTip);
     }
     y += 30.0f;
     gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
@@ -370,17 +415,24 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
         const auto& rm = recentMatches_[(size_t)i];
         bool isSel = (rm.id == m.id);
         std::string rid = "rec_row_" + std::to_string(rm.id);
+        std::string rNoteId = "rec_note_" + std::to_string(rm.id);
+        bool rowHov = IsHovered(rid) || IsHovered(rNoteId);
         D2D1_RECT_F rr = D2D1::RectF(x0, y, x0 + cw, y + 36.0f);
         if (isSel) gfx.FillRect(rr, p.selected_row);
-        else if (IsHovered(rid)) gfx.FillRect(rr, p.surface_hover);
+        else if (rowHov) gfx.FillRect(rr, p.surface_hover);
 
         auto st = MatchPresentation::GetShortStatus(rm);
+        std::string effNote = MatchPresentation::EffectiveNote(rm);
         D2D1_COLOR_F stCol = st.level == "bad" ? p.bad : (st.level == "warn" ? p.warn : (isSel ? p.text_sec : p.text_muted));
+        D2D1_COLOR_F noteCol = !rm.user_note.empty() ? p.text : (!effNote.empty() ? p.text_sec : p.text_muted);
+        std::string noteDisp = !effNote.empty() ? effNote : (rowHov ? "+ 备注" : "-");
+
         std::string netStr = rm.ping_p50 ? (std::to_string(*rm.ping_p50) + "ms / " + MatchPresentation::FmtNum(std::max(rm.dl_drop_pct.value_or(0.0), rm.ul_drop_pct.value_or(0.0)), 1) + "%") : "-";
-        std::string vals[9] = {
+        std::string vals[10] = {
             MatchPresentation::FmtShortTime(rm.ended_at),
             MatchPresentation::MapZh(rm.map_name),
             MatchPresentation::FormatModeWithSource(rm),
+            noteDisp,
             MatchPresentation::FmtDur(rm.valid_sec),
             MatchPresentation::FmtNum(rm.avg_fps, 0),
             MatchPresentation::FmtNum(rm.p1_fps, 0),
@@ -388,13 +440,30 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
             netStr,
             st.text
         };
-        for (int c = 0; c < 9; c++) {
-            float lx = colX[c] + (c == 8 ? 24.0f : 0.0f);
-            D2D1_COLOR_F col = (c == 8) ? stCol : (c == 2 ? p.text_sec : p.text);
+        for (int c = 0; c < 10; c++) {
+            if (c == 3) {
+                D2D1_RECT_F ncRect = D2D1::RectF(colX[3] + 2.0f, y + 6.0f, colX[3] + colW[3] - 4.0f, y + 30.0f);
+                bool nh = IsHovered(rNoteId);
+                if (nh) {
+                    gfx.FillRoundRect(ncRect, 4.0f, p.surface);
+                    gfx.StrokeRoundRect(ncRect, 4.0f, p.border_strong);
+                }
+                gfx.DrawTextStr(vals[3], D2D1::RectF(colX[3] + 6.0f, y, colX[3] + colW[3] - 6.0f, y + 36.0f),
+                                12.5f, 400, nh ? p.text : noteCol, TextAlign::Left);
+                continue;
+            }
+            float lx = colX[c] + (c == 9 ? 16.0f : 0.0f);
+            D2D1_COLOR_F col = (c == 9) ? stCol : (c == 2 ? p.text_sec : p.text);
             gfx.DrawTextStr(vals[c], D2D1::RectF(lx, y, colX[c] + colW[c], y + 36.0f), 13.0f, 400, col, alg[c]);
         }
         int mid = rm.id;
-        RegisterHit(rr, rid, [this, mid]() { LoadReportData(mid); Invalidate(); });
+        MatchRecord copyRm = rm;
+        RegisterHit(rr, rid, [this, mid]() { LoadReportData(mid); Invalidate(); }, "", false,
+                    [this, copyRm]() { OpenMatchNoteModal(copyRm); });
+        D2D1_RECT_F nHit = D2D1::RectF(colX[3] + 2.0f, y + 4.0f, colX[3] + colW[3] - 4.0f, y + 32.0f);
+        std::string nTip = !effNote.empty() ? ("备注：" + effNote + "（点击编辑）") : "点击给这局添加备注";
+        RegisterHit(nHit, rNoteId, [this, copyRm]() { OpenMatchNoteModal(copyRm); }, nTip, false,
+                    [this, copyRm]() { OpenMatchNoteModal(copyRm); });
         y += 36.0f;
         gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border_hair, 1.0f);
     }
@@ -647,21 +716,41 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
                     D2D1::RectF(x0 + cw - 120.0f, y, x0 + cw, y + 32.0f), 13.0f, 400, p.text_sec, TextAlign::Right);
     y += 46.0f;
 
-    float fixedSum = 112 + 82 + 84 + 74 + 74 + 78 + 66 + 118;
-    float remW = std::max(220.0f, cw - fixedSum - 20.0f);
-    float colW[10] = { 112, remW * 0.44f, 82, 84, 74, 74, 78, 66, 118, remW * 0.56f };
-    float colX[10];
+    // Columns (11 columns: Time, Map, Type, Note, Duration, Avg, 1% Low, 0.1% Low, Gap, Ping/Loss, Status)
+    // Guaranteed to fit inside cw - 20 without ever overflowing off the right edge
+    float innerW = std::max(320.0f, cw - 20.0f);
+    float fixedSum = 92 + 68 + 68 + 60 + 62 + 68 + 54 + 96; // 568
+    float colW[11];
+    if (innerW >= fixedSum + 260.0f) {
+        float remW = innerW - fixedSum;
+        colW[0] = 92;
+        colW[1] = remW * 0.24f; // Map
+        colW[2] = 68;           // Type
+        colW[3] = remW * 0.26f; // Note (independent column!)
+        colW[4] = 68;           // Duration
+        colW[5] = 60;           // Avg
+        colW[6] = 62;           // 1% Low
+        colW[7] = 68;           // 0.1% Low
+        colW[8] = 54;           // Gap
+        colW[9] = 96;           // Ping / Loss
+        colW[10] = remW * 0.50f; // Status (dedicated diagnostic column)
+    } else {
+        float base[11] = { 92, 64, 68, 68, 68, 60, 62, 68, 54, 96, 128 };
+        float sumB = 828.0f;
+        for (int i = 0; i < 11; i++) colW[i] = innerW * (base[i] / sumB);
+    }
+    float colX[11];
     colX[0] = x0 + 10.0f;
-    for (int i = 1; i < 10; i++) colX[i] = colX[i - 1] + colW[i - 1];
+    for (int i = 1; i < 11; i++) colX[i] = colX[i - 1] + colW[i - 1];
 
-    const char* hdrs[10] = { "时间", "地图", "类型", "时长", "平均帧", "1% Low", "0.1% Low", "落差", "延迟 / 丢包", "状态" };
-    const char* sKeys[10] = { "ended_at", "", "", "valid_sec", "avg_fps", "p1_fps", "p01_fps_est", "gap", "ping_p50", "" };
-    TextAlign alg[10] = { TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Left };
+    const char* hdrs[11] = { "时间", "地图", "类型", "备注", "时长", "平均帧", "1% Low", "0.1% Low", "落差", "延迟 / 丢包", "状态" };
+    const char* sKeys[11] = { "ended_at", "", "", "", "valid_sec", "avg_fps", "p1_fps", "p01_fps_est", "gap", "ping_p50", "" };
+    TextAlign alg[11] = { TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Left };
 
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < 11; i++) {
         bool act = sKeys[i][0] != '\0' && matchSortField_ == sKeys[i];
         std::string txt = act ? (std::string(hdrs[i]) + (matchSortDesc_ ? " ▾" : " ▴")) : hdrs[i];
-        float lx = colX[i] + (i == 9 ? 24.0f : 0.0f);
+        float lx = colX[i] + (i == 10 ? 16.0f : (i == 3 ? 6.0f : 0.0f));
         D2D1_RECT_F hr = D2D1::RectF(lx, y, colX[i] + colW[i], y + 30.0f);
         gfx.DrawTextStr(txt, hr, 12.5f, act ? 700 : 400, act ? p.text : p.text_muted, alg[i]);
         if (sKeys[i][0] != '\0') {
@@ -671,7 +760,7 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
                 else { matchSortField_ = sk; matchSortDesc_ = (sk != "ping_p50"); }
                 SortMatchesCache();
                 Invalidate();
-            }, i == 6 ? kLowFpsTip : "");
+            }, i == 7 ? kLowFpsTip : "");
         }
     }
     y += 32.0f;
@@ -691,7 +780,9 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
         if (rr.bottom >= viewTop && rr.top <= viewBot) {
             const auto& m = allMatches_[(size_t)i];
             std::string rid = "mrow_" + std::to_string(m.id);
-            if (IsHovered(rid)) gfx.FillRect(rr, p.surface_hover);
+            std::string noteBtnId = "mnote_" + std::to_string(m.id);
+            bool rowHov = IsHovered(rid) || IsHovered(noteBtnId);
+            if (rowHov) gfx.FillRect(rr, p.surface_hover);
 
             std::optional<int> gap;
             if (m.p1_fps > 0 && m.p01_fps_est) gap = (int)std::llround(m.p1_fps - *m.p01_fps_est);
@@ -699,28 +790,49 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
             std::string gapTxt = gap ? (*gap > 0 ? ("-" + std::to_string(*gap)) : ("+" + std::to_string(std::abs(*gap)))) : "-";
             std::string netStr = m.ping_p50 ? (std::to_string(*m.ping_p50) + "ms / " + MatchPresentation::FmtNum(std::max(m.dl_drop_pct.value_or(0.0), m.ul_drop_pct.value_or(0.0)), 1) + "%") : "-";
             auto st = MatchPresentation::GetShortStatus(m);
+            std::string effNote = MatchPresentation::EffectiveNote(m);
             D2D1_COLOR_F stCol = st.level == "bad" ? p.bad : (st.level == "warn" ? p.warn : p.text_muted);
+            D2D1_COLOR_F noteCol = !m.user_note.empty() ? p.text : (!effNote.empty() ? p.text_sec : p.text_muted);
+            std::string noteDisp = !effNote.empty() ? effNote : (rowHov ? "+ 备注" : "-");
 
-            std::string vals[10] = {
+            std::string vals[11] = {
                 MatchPresentation::FmtShortTime(m.ended_at),
                 MatchPresentation::MapZh(m.map_name),
                 MatchPresentation::FormatModeWithSource(m),
+                noteDisp,
                 MatchPresentation::FmtDur(m.valid_sec),
                 MatchPresentation::FmtNum(m.avg_fps, 0),
                 MatchPresentation::FmtNum(m.p1_fps, 0),
                 MatchPresentation::FmtNum(m.p01_fps_est, 0),
                 gapTxt, netStr, st.text
             };
-            for (int c = 0; c < 10; c++) {
-                float lx = colX[c] + (c == 9 ? 24.0f : 0.0f);
+            for (int c = 0; c < 11; c++) {
+                if (c == 3) {
+                    D2D1_RECT_F ncRect = D2D1::RectF(colX[3] + 2.0f, y + 6.0f, colX[3] + colW[3] - 4.0f, y + 30.0f);
+                    bool nh = IsHovered(noteBtnId);
+                    if (nh) {
+                        gfx.FillRoundRect(ncRect, 4.0f, p.surface);
+                        gfx.StrokeRoundRect(ncRect, 4.0f, p.border_strong);
+                    }
+                    gfx.DrawTextStr(vals[3], D2D1::RectF(colX[3] + 6.0f, y, colX[3] + colW[3] - 6.0f, y + 36.0f),
+                                    12.5f, 400, nh ? p.text : noteCol, TextAlign::Left);
+                    continue;
+                }
+                float lx = colX[c] + (c == 10 ? 16.0f : 0.0f);
                 D2D1_COLOR_F col = p.text;
                 if (c == 2) col = p.text_sec;
-                else if (c == 7) col = gapCol;
-                else if (c == 9) col = stCol;
+                else if (c == 8) col = gapCol;
+                else if (c == 10) col = stCol;
                 gfx.DrawTextStr(vals[c], D2D1::RectF(lx, y, colX[c] + colW[c], y + 36.0f), 13.0f, 400, col, alg[c]);
             }
             int mid = m.id;
-            RegisterHit(rr, rid, [this, mid]() { LoadReportData(mid); SwitchTab("report"); });
+            MatchRecord copyM = m;
+            RegisterHit(rr, rid, [this, mid]() { LoadReportData(mid); SwitchTab("report"); }, "", false,
+                        [this, copyM]() { OpenMatchNoteModal(copyM); });
+            D2D1_RECT_F nHit = D2D1::RectF(colX[3] + 2.0f, y + 4.0f, colX[3] + colW[3] - 4.0f, y + 32.0f);
+            std::string nTip = !effNote.empty() ? ("备注：" + effNote + "（点击编辑）") : "点击给这局添加备注";
+            RegisterHit(nHit, noteBtnId, [this, copyM]() { OpenMatchNoteModal(copyM); }, nTip, false,
+                        [this, copyM]() { OpenMatchNoteModal(copyM); });
             gfx.DrawLine(x0, std::round(y + 36.0f) + 0.5f, x0 + cw, std::round(y + 36.0f) + 0.5f, p.border_hair, 1.0f);
         }
         y += 36.0f;
@@ -928,6 +1040,68 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
             }
             LoadTrendsData();
             CloseModal();
+        }, "", true);
+    } else if (modal_ == ModalType::MatchNote) {
+        float mw = 440.0f, mh = 276.0f;
+        float mx = (W - mw) * 0.5f, my = (H - mh) * 0.5f;
+        gfx.FillRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.surface);
+        gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
+
+        gfx.DrawTextStr("对局备注", D2D1::RectF(mx + 24, my + 18, mx + mw - 60, my + 46), 18.0f, 700, p.text);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 54, my + 18, mx + mw - 20, my + 46), "mn_close", "×", false, [this]() { CloseModal(); }, "", true);
+        gfx.DrawTextStr(editNoteSubtitle_, D2D1::RectF(mx + 24, my + 50, mx + mw - 24, my + 70), 12.5f, 400, p.text_sec);
+
+        D2D1_RECT_F rNoteBox = D2D1::RectF(mx + 24, my + 82, mx + mw - 24, my + 116);
+        gfx.FillRoundRect(rNoteBox, 5.0f, p.surface);
+        gfx.StrokeRoundRect(rNoteBox, 5.0f, p.border_strong);
+        RegisterHit(rNoteBox, "editbox_match_note", [this]() { if (hEditMsNote_) SetFocus(hEditMsNote_); }, "", true);
+
+        gfx.DrawTextStr("快捷填入（点击直接填入，支持继续补充，留空保存即清除）",
+                        D2D1::RectF(mx + 24, my + 126, mx + mw - 24, my + 144), 12.0f, 400, p.text_muted);
+
+        auto drawPresetRow = [&](float ry, const std::vector<const char*>& items, const char* prefix) {
+            float cx = mx + 24.0f;
+            for (size_t i = 0; i < items.size(); i++) {
+                std::string lbl = items[i];
+                float bw = gfx.MeasureTextWidth(lbl, 12.5f, 400) + 18.0f;
+                if (cx + bw > mx + mw - 22.0f) break;
+                D2D1_RECT_F br = D2D1::RectF(cx, ry, cx + bw, ry + 26.0f);
+                std::string bid = std::string(prefix) + std::to_string(i);
+                bool hov = IsHovered(bid);
+                gfx.FillRoundRect(br, 4.0f, hov ? p.surface_hover : p.bg);
+                gfx.StrokeRoundRect(br, 4.0f, hov ? p.border_strong : p.border);
+                gfx.DrawTextStr(lbl, br, 12.5f, 400, hov ? p.text : p.text_sec, TextAlign::Center);
+                RegisterHit(br, bid, [this, lbl]() {
+                    std::string cur = GetEditTextUtf8(hEditMsNote_);
+                    while (!cur.empty() && (unsigned char)cur.front() <= ' ') cur.erase(cur.begin());
+                    while (!cur.empty() && (unsigned char)cur.back() <= ' ') cur.pop_back();
+                    std::string next = cur.empty() ? lbl : (cur.find(lbl) != std::string::npos ? cur : (cur + " · " + lbl));
+                    SetEditTextUtf8(hEditMsNote_, next);
+                    if (hEditMsNote_) {
+                        SetFocus(hEditMsNote_);
+                        int len = GetWindowTextLengthW(hEditMsNote_);
+                        SendMessageW(hEditMsNote_, EM_SETSEL, len, len);
+                    }
+                }, "", true);
+                cx += bw + 6.0f;
+            }
+        };
+        drawPresetRow(my + 148.0f, { "死斗", "回防", "单挑", "排位", "休闲", "Benchmark" }, "mn_p1_");
+        drawPresetRow(my + 180.0f, { "开录屏", "改画质", "练枪" }, "mn_p2_");
+
+        if (!modalError_.empty()) {
+            gfx.DrawTextStr(modalError_, D2D1::RectF(mx + 24, my + mh - 66, mx + mw - 24, my + mh - 48), 12.0f, 400, p.bad);
+        }
+
+        float by = my + mh - 48.0f;
+        if (editNoteHasUserNote_) {
+            DrawButton(gfx, p, D2D1::RectF(mx + 24, by, mx + 88, by + 32), "mn_clear", "清空", false, [this]() {
+                SubmitMatchNote(true);
+            }, "", true);
+        }
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 186, by, mx + mw - 106, by + 32), "mn_cancel", "取消", false, [this]() { CloseModal(); }, "", true);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 98, by, mx + mw - 24, by + 32), "mn_save", "保存", true, [this]() {
+            SubmitMatchNote(false);
         }, "", true);
     }
 }

@@ -23,6 +23,7 @@ struct HitZone {
     std::string tooltip;
     std::function<void()> on_click;
     bool is_overlay = false;
+    std::function<void()> on_right_click;
 };
 
 struct OpenDropdown {
@@ -34,7 +35,7 @@ struct OpenDropdown {
     float scroll_y = 0.0f;
 };
 
-enum class ModalType { None, DirAndGuide, Milestone };
+enum class ModalType { None, DirAndGuide, Milestone, MatchNote };
 
 class AppWindow {
 public:
@@ -52,6 +53,8 @@ public:
     void SetTrendChartBar(bool isBar, bool persist);
     void OpenDirModal();
     void OpenMilestoneModal(const Milestone* editMs = nullptr);
+    void OpenMatchNoteModal(const MatchRecord& m);
+    void SubmitMatchNote(bool clearNote = false);
     void CloseModal();
     void ScrollTo(float y);
     bool CaptureToPng(const std::string& outPath);
@@ -65,7 +68,8 @@ public:
 
     // Shared widget painters
     void RegisterHit(D2D1_RECT_F r, const std::string& id, std::function<void()> onClick,
-                     const std::string& tip = "", bool overlay = false);
+                     const std::string& tip = "", bool overlay = false,
+                     std::function<void()> onRightClick = nullptr);
     bool IsHovered(const std::string& id) const { return hoverId_ == id; }
     void DrawButton(D2DEngine& gfx, const Palette& p, D2D1_RECT_F r, const std::string& id,
                     const std::string& text, bool primary, std::function<void()> onClick,
@@ -197,6 +201,9 @@ private:
     int editMilestoneId_ = 0;
     bool msUseNow_ = true;
     std::string msCategory_ = "硬件";
+    std::string editNoteMatchUid_;
+    std::string editNoteSubtitle_;
+    bool editNoteHasUserNote_ = false;
     HWND hEditPath_ = nullptr;
     HWND hEditMsTitle_ = nullptr;
     HWND hEditMsTime_ = nullptr;
