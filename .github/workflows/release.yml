@@ -16,23 +16,37 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Build standalone CS2Log.exe
+      - name: Setup MSVC x64 toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build standalone C++20 CS2Log.exe
         shell: pwsh
         run: |
-          .\build_exe.ps1
+          .\cpp\build_cpp.ps1 -OutExe .\CS2Log.exe
           $hash = (Get-FileHash .\CS2Log.exe -Algorithm SHA256).Hash
           $size = (Get-Item .\CS2Log.exe).Length
           Write-Host "Built CS2Log.exe ($size bytes) SHA-256: $hash"
           "$hash  CS2Log.exe" | Out-File -Encoding ascii SHA256SUMS.txt
 
-      - name: Run isolated self-test
+      - name: Run C++ unit tests & smoke checks
         shell: pwsh
         run: |
+          cl.exe /nologo /std:c++20 /EHsc /O1 /MT /I cpp/src cpp/src/core/json_min.cpp cpp/src/core/log_discover.cpp cpp/src/core/log_parser.cpp cpp/src/core/hardware.cpp cpp/src/core/presentation.cpp cpp/src/core/store.cpp cpp/src/core/app_core.cpp cpp/tests/unit_tests.cpp /Fe:unit_tests.exe /link advapi32.lib user32.lib gdi32.lib shell32.lib ole32.lib
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\unit_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
           $out = "$env:RUNNER_TEMP\selftest.txt"
           $p = Start-Process -FilePath .\CS2Log.exe -ArgumentList '--self-test', $out -Wait -PassThru
           if (Test-Path $out) { Get-Content $out }
-          # On clean CI runner with no CS2 logs, exit 0/1 check only ensures no crash; binary integrity verified above
-          Write-Host "Self-test exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+
+          $stressOut = "$env:RUNNER_TEMP\stress.txt"
+          $p2 = Start-Process -FilePath .\CS2Log.exe -ArgumentList '--bench-stress', $stressOut -Wait -PassThru
+          if (Test-Path $stressOut) { Get-Content $stressOut }
+          if ($p2.ExitCode -ne 0) { exit $p2.ExitCode }
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

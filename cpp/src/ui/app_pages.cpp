@@ -1,0 +1,923 @@
+#include "app_window.h"
+#include "../core/presentation.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+namespace cs2log {
+
+namespace {
+const char* kLowFpsTip = "按 CS2 日志每秒最慢帧中位数 (1s max P50) 换算，专门反映持续或周期性掉帧；如遇扎堆掉帧或菜单 200 帧限帧，数值可能略高于 1% Low";
+} // namespace
+
+// ---------------- Tab 1: Report Page ----------------
+void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, float cw, float& y) {
+    if (!currentMatch_) {
+        D2D1_RECT_F card = D2D1::RectF(x0, y + 16.0f, x0 + cw, y + 216.0f);
+        gfx.FillRoundRect(card, 8.0f, p.surface);
+        gfx.StrokeRoundRect(card, 8.0f, p.border);
+        gfx.DrawTextStr("尚未检测到 CS2 对局日志", D2D1::RectF(x0 + 28, y + 44, x0 + cw - 28, y + 78), 18.0f, 700, p.text);
+        gfx.DrawTextStr("完美世界竞技平台开打后会自动生成 pwa_*.log；Steam 官匹 / FACEIT / 5E / 社区服请点击下方按钮查看 30 秒启动项配置引导。",
+                        D2D1::RectF(x0 + 28, y + 86, x0 + cw - 28, y + 136), 13.0f, 400, p.text_sec, TextAlign::Left, VAlign::Top, true);
+        DrawButton(gfx, p, D2D1::RectF(x0 + 28, y + 150, x0 + 206, y + 184), "empty_guide", "打开目录与配置引导", true, [this]() { OpenDirModal(); });
+        y += 240.0f;
+        return;
+    }
+
+    const MatchRecord& m = *currentMatch_;
+
+    // Hardware change banner
+    if (core_.pending_hw_change) {
+        D2D1_RECT_F bar = D2D1::RectF(x0, y, x0 + cw, y + 46.0f);
+        gfx.FillRoundRect(bar, 6.0f, p.alert_warn_bg);
+        gfx.StrokeRoundRect(bar, 6.0f, p.alert_warn_border);
+        gfx.DrawTextStr("检测到主机配置变更：" + core_.pending_hw_change->summary,
+                        D2D1::RectF(x0 + 14.0f, y, x0 + cw - 210.0f, y + 46.0f), 13.0f, 400, p.alert_warn_text);
+        DrawButton(gfx, p, D2D1::RectF(x0 + cw - 196.0f, y + 7.0f, x0 + cw - 82.0f, y + 39.0f), "hw_accept", "记为变更节点", true, [this]() {
+            if (core_.AcceptHardwareChangeAsMilestone()) {
+                LoadTrendsData();
+                ShowToast("已自动记录配置变更节点");
+                Invalidate();
+            }
+        });
+        DrawButton(gfx, p, D2D1::RectF(x0 + cw - 74.0f, y + 7.0f, x0 + cw - 10.0f, y + 39.0f), "hw_dismiss", "忽略", false, [this]() {
+            core_.DismissHardwareChange();
+            Invalidate();
+        });
+        y += 58.0f;
+    }
+
+    // Match header row
+    std::string mapZh = MatchPresentation::MapZh(m.map_name);
+    float mapW = gfx.MeasureTextWidth(mapZh, 22.0f, 700);
+    gfx.DrawTextStr(mapZh, D2D1::RectF(x0, y, x0 + mapW + 8.0f, y + 32.0f), 22.0f, 700, p.text);
+    float curX = x0 + mapW + 10.0f;
+    if (!m.map_name.empty() && m.map_name != mapZh) {
+        float cw2 = gfx.MeasureTextWidth(m.map_name, 13.0f, 400);
+        gfx.DrawTextStr(m.map_name, D2D1::RectF(curX, y + 8.0f, curX + cw2 + 8.0f, y + 30.0f), 13.0f, 400, p.text_muted);
+        curX += cw2 + 16.0f;
+    }
+    if (latestMatchId_ && m.id != *latestMatchId_) {
+        DrawButton(gfx, p, D2D1::RectF(curX, y + 2.0f, curX + 98.0f, y + 30.0f), "back_latest", "返回最新局", false, [this]() {
+            LoadReportData(latestMatchId_);
+            Invalidate();
+        });
+    }
+
+    DrawButton(gfx, p, D2D1::RectF(x0 + cw - 106.0f, y + 2.0f, x0 + cw, y + 34.0f), "btn_save_card", "保存战报图", true, [this]() {
+        SaveShareCardDialog();
+    });
+
+    std::string meta = (m.ended_at.size() >= 16 ? m.ended_at.substr(0, 16) : m.ended_at) +
+                       " · " + MatchPresentation::FmtDur(m.valid_sec) +
+                       " · " + MatchPresentation::FormatModeWithSource(m);
+    gfx.DrawTextStr(meta, D2D1::RectF(x0, y + 34.0f, x0 + cw - 120.0f, y + 54.0f), 13.0f, 400, p.text_sec);
+    y += 66.0f;
+
+    // Alert bar if abnormal
+    std::string alertLine = MatchPresentation::GetPlainAlertLine(m);
+    if (!alertLine.empty()) {
+        bool isWarn = m.health_status == "warn";
+        D2D1_RECT_F ar = D2D1::RectF(x0, y, x0 + cw, y + 40.0f);
+        gfx.FillRoundRect(ar, 6.0f, isWarn ? p.alert_warn_bg : p.alert_bad_bg);
+        gfx.StrokeRoundRect(ar, 6.0f, isWarn ? p.alert_warn_border : p.alert_bad_border);
+        gfx.DrawTextStr(alertLine, D2D1::RectF(x0 + 14.0f, y, x0 + cw - 14.0f, y + 40.0f), 13.0f, 400, isWarn ? p.alert_warn_text : p.alert_bad_text);
+        y += 52.0f;
+    }
+
+    // 4-Column KPI strip
+    float kh = 108.0f;
+    gfx.FillRoundRect(D2D1::RectF(x0, y, x0 + cw, y + kh), 6.0f, p.surface);
+    gfx.StrokeRoundRect(D2D1::RectF(x0, y, x0 + cw, y + kh), 6.0f, p.border);
+
+    int gap = (m.p1_fps > 0 && m.p01_fps_est) ? (int)std::llround(m.p1_fps - *m.p01_fps_est) : 0;
+    D2D1_COLOR_F p01Col = (m.p1_fps > 0 && m.p01_fps_est && gap >= 100) ? p.bad
+                        : ((m.p1_fps > 0 && m.p01_fps_est && gap >= 80) ? p.warn : p.text);
+    double maxDrop = std::max(m.dl_drop_pct.value_or(0.0), m.ul_drop_pct.value_or(0.0));
+    D2D1_COLOR_F netCol = (m.ping_p50 && maxDrop >= 1.0) ? p.bad : ((m.ping_p50 && maxDrop >= 0.5) ? p.warn : p.text);
+
+    std::string kLbl[4] = { "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包" };
+    std::string kVal[4] = {
+        MatchPresentation::FmtNum(m.avg_fps, 0),
+        MatchPresentation::FmtNum(m.p1_fps, 0),
+        MatchPresentation::FmtNum(m.p01_fps_est, 0),
+        m.ping_p50 ? (std::to_string(*m.ping_p50) + " ms") : (m.mode_tag == "offline" ? "离线" : "-")
+    };
+    std::string kSub[4] = {
+        m.frame_avg_ms ? ("帧时间 " + MatchPresentation::FmtNum(*m.frame_avg_ms, 2) + " ms") : (std::to_string(m.total_frames) + " 帧"),
+        m.frame_p99_ms ? ("慢帧线 " + MatchPresentation::FmtNum(*m.frame_p99_ms, 2) + " ms") : "-",
+        (m.p1_fps > 0 && m.p01_fps_est) ? (gap > 0 ? ("较 1% Low 低 " + std::to_string(gap)) : ("较 1% Low 高 " + std::to_string(std::abs(gap)))) : "-",
+        m.ping_p50 ? ("丢包 " + MatchPresentation::FmtNum(maxDrop, 2) + "%" + (m.dl_jitter_lt1_pct ? (" · 稳定率 " + MatchPresentation::FmtNum(*m.dl_jitter_lt1_pct, 1) + "%") : ""))
+                   : (m.mode_tag == "offline" ? "本地对局" : "无网络记录")
+    };
+    D2D1_COLOR_F kCol[4] = { p.text, p.text, p01Col, netCol };
+
+    float kw = cw / 4.0f;
+    for (int i = 0; i < 4; i++) {
+        float kx = x0 + i * kw;
+        if (i > 0) gfx.DrawLine(std::round(kx) + 0.5f, y, std::round(kx) + 0.5f, y + kh, p.border, 1.0f);
+        D2D1_RECT_F lr = D2D1::RectF(kx + 24.0f, y + 12.0f, kx + kw - 12.0f, y + 32.0f);
+        gfx.DrawTextStr(kLbl[i], lr, 13.0f, 400, p.text_sec);
+        if (i == 2) RegisterHit(lr, "kpi_p01_tip", nullptr, kLowFpsTip);
+        bool isOff = (i == 3 && !m.ping_p50);
+        gfx.DrawTextStr(kVal[i], D2D1::RectF(kx + 24.0f, isOff ? y + 40.0f : y + 32.0f, kx + kw - 12.0f, y + 76.0f),
+                        isOff ? 24.0f : 34.0f, 700, kCol[i]);
+        gfx.DrawTextStr(kSub[i], D2D1::RectF(kx + 24.0f, y + 78.0f, kx + kw - 12.0f, y + 98.0f), 12.5f, 400, p.text_sec);
+    }
+    y += kh + 14.0f;
+
+    // 3-Column Match Quick Summary (aligned to KPI 24px left padding)
+    std::string resStr = (m.res_w && m.res_h) ? (std::to_string(*m.res_w) + "×" + std::to_string(*m.res_h) + (m.msaa.empty() ? "" : (" " + m.msaa))) : "-";
+    std::string dispSimple = MatchPresentation::FmtDisplayModeSimple(m.swapchain_mode);
+    std::string screenStr = (resStr != "-" && dispSimple != "-") ? (resStr + " · " + dispSimple) : (resStr != "-" ? resStr : dispSimple);
+    std::string netRange = m.ping_p50 ? ("通常 " + std::to_string(*m.ping_p50) + " ms · 峰值 " + MatchPresentation::FmtNumInt(m.ping_p98) + " ms") : (m.mode_tag == "offline" ? "离线" : "-");
+    std::string dropPair = m.ping_p50 ? ("下载 " + MatchPresentation::FmtNum(m.dl_drop_pct, 2) + "% · 上传 " + MatchPresentation::FmtNum(m.ul_drop_pct, 2) + "%") : "-";
+
+    float col3W = (cw - 48.0f - 48.0f) / 3.0f;
+    std::string qK[3] = { "画面", "延迟范围", "收发丢包" };
+    std::string qV[3] = { screenStr, netRange, dropPair };
+    for (int i = 0; i < 3; i++) {
+        float qx = x0 + 24.0f + i * (col3W + 24.0f);
+        gfx.DrawTextStr(qK[i], D2D1::RectF(qx, y, qx + col3W, y + 18.0f), 12.0f, 400, p.text_muted);
+        gfx.DrawTextStr(qV[i], D2D1::RectF(qx, y + 20.0f, qx + col3W, y + 40.0f), 13.0f, 400, p.text);
+    }
+    y += 50.0f;
+
+    // 3x2 Current Host section (directly below Match Quick Summary for recent matches)
+    if (MatchPresentation::IsRecentMatch(m)) {
+        gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
+        y += 14.0f;
+        gfx.DrawTextStr("当前主机", D2D1::RectF(x0 + 24.0f, y, x0 + 200.0f, y + 18.0f), 12.0f, 700, p.text_muted);
+        gfx.DrawTextStr("当前机器配置（非历史局快照）", D2D1::RectF(x0 + cw - 260.0f, y, x0 + cw - 24.0f, y + 18.0f), 12.0f, 400, p.text_muted, TextAlign::Right);
+        y += 26.0f;
+
+        const auto& hw = core_.hardware;
+        std::string boardStr = !hw.board_short.empty() ? hw.board_short : hw.board_summary;
+        if (!hw.bios_version.empty()) boardStr = boardStr.empty() ? ("BIOS " + hw.bios_version) : (boardStr + " · BIOS " + hw.bios_version);
+        std::string hK[6] = { "处理器", "显卡", "内存", "主板", "系统", "显示器" };
+        std::string hV[6] = {
+            !hw.cpu_short.empty() ? hw.cpu_short : "-",
+            !hw.gpu_name.empty() ? hw.gpu_name : (!m.gpu_name.empty() ? m.gpu_name : "-"),
+            !hw.ram_full.empty() ? hw.ram_full : "-",
+            !boardStr.empty() ? boardStr : "-",
+            !hw.os_full.empty() ? hw.os_full : "-",
+            !hw.monitor_full.empty() ? hw.monitor_full : "-"
+        };
+        for (int i = 0; i < 6; i++) {
+            int r = i / 3, c = i % 3;
+            float hx = x0 + 24.0f + c * (col3W + 24.0f);
+            float hy = y + r * 48.0f;
+            gfx.DrawTextStr(hK[i], D2D1::RectF(hx, hy, hx + col3W, hy + 17.0f), 12.0f, 400, p.text_muted);
+            gfx.DrawTextStr(hV[i], D2D1::RectF(hx, hy + 19.0f, hx + col3W, hy + 38.0f), 13.0f, 400, p.text);
+        }
+        y += 102.0f;
+        gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
+    }
+    y += 14.0f;
+
+    // Pro Action Bar
+    D2D1_RECT_F rProBtn = D2D1::RectF(x0, y, x0 + 128.0f, y + 32.0f);
+    {
+        bool hov = IsHovered("btn_pro_toggle");
+        gfx.FillRoundRect(rProBtn, 6.0f, hov ? p.surface_hover : p.surface);
+        gfx.StrokeRoundRect(rProBtn, 6.0f, hov ? p.border_strong : p.border);
+        const char* lbl = proExpanded_ ? "收起专业明细" : "展开专业明细";
+        float tw = gfx.MeasureTextWidth(lbl, 13.0f, 400);
+        float groupW = tw + 14.0f;
+        float gx = rProBtn.left + (128.0f - groupW) * 0.5f;
+        gfx.DrawTextStr(lbl, D2D1::RectF(gx, rProBtn.top, gx + tw + 2.0f, rProBtn.bottom), 13.0f, 400, hov ? p.text : p.text_sec);
+        float cx = gx + tw + 10.0f, cy = (rProBtn.top + rProBtn.bottom) * 0.5f;
+        D2D1_COLOR_F cc = hov ? p.text : p.text_sec;
+        if (proExpanded_) {
+            gfx.DrawLine(cx - 3.5f, cy + 1.5f, cx, cy - 2.0f, cc, 1.4f);
+            gfx.DrawLine(cx, cy - 2.0f, cx + 3.5f, cy + 1.5f, cc, 1.4f);
+        } else {
+            gfx.DrawLine(cx - 3.5f, cy - 1.5f, cx, cy + 2.0f, cc, 1.4f);
+            gfx.DrawLine(cx, cy + 2.0f, cx + 3.5f, cy - 1.5f, cc, 1.4f);
+        }
+        RegisterHit(rProBtn, "btn_pro_toggle", [this]() { SetProExpanded(!proExpanded_); });
+    }
+    DrawButton(gfx, p, D2D1::RectF(x0 + 138.0f, y, x0 + 250.0f, y + 32.0f), "btn_copy_txt", "复制文字战报", false, [this]() {
+        if (currentMatch_) {
+            CopyToClipboard(MatchPresentation::BuildShortTextSummary(*currentMatch_, &core_.hardware));
+            ShowToast("已复制文字战报");
+        }
+    }, "复制简洁的 3–4 行纯文本战报");
+    DrawButton(gfx, p, D2D1::RectF(x0 + 260.0f, y, x0 + 376.0f, y + 32.0f), "btn_copy_ai", "复制给 AI 分析", false, [this]() {
+        if (currentMatch_) {
+            CopyToClipboard(MatchPresentation::BuildAiPrompt(*currentMatch_, &core_.hardware));
+            ShowToast("已复制 AI 分析提示词");
+        }
+    }, "复制本局完整性能与网络数据给 AI 排障");
+    y += 48.0f;
+
+    // Collapsible Pro Details
+    if (proExpanded_) {
+        gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
+        y += 20.0f;
+        float gutter = 44.0f;
+        float leftW = (cw - gutter) * 0.55f;
+        float rightW = cw - gutter - leftW;
+        float rx0 = x0 + leftW + gutter;
+
+        // Left: VProf bars
+        float ly = y;
+        gfx.DrawTextStr("帧耗时拆解", D2D1::RectF(x0, ly, x0 + 140.0f, ly + 30.0f), 17.0f, 700, p.text);
+        std::vector<SelectOption> vOpts = {
+            { "max1s_p50_ms", "每秒最慢帧" },
+            { "max1s_p95_ms", "偶发卡顿峰值" },
+            { "avg_ms", "平均耗时" }
+        };
+        std::vector<std::string> vTips = {
+            "每 1 秒最慢帧的常规耗时（日志 1s max P50，对应 0.1% Low）",
+            "对局中偶发剧烈卡顿时的峰值耗时（日志 1s max P95，约每 20 秒最卡那一瞬）",
+            "整局单帧平均耗时（日志 Avg）"
+        };
+        float segW = 248.0f;
+        DrawSegGroup(gfx, p, x0 + leftW - segW, ly + 1.0f, 28.0f, vOpts, vprofMetric_, "vprof_seg",
+                     [this](const std::string& v) { vprofMetric_ = v; Invalidate(); }, &vTips);
+        ly += 36.0f;
+        gfx.DrawTextStr("各子项独立采样且存在多线程并行，数值不累加等于总耗时",
+                        D2D1::RectF(x0, ly, x0 + leftW, ly + 18.0f), 12.0f, 400, p.text_muted);
+        ly += 28.0f;
+
+        auto valOf = [&](const VProfDetail& d) {
+            if (vprofMetric_ == "max1s_p95_ms") return d.max1s_p95_ms;
+            if (vprofMetric_ == "avg_ms") return d.avg_ms;
+            return d.max1s_p50_ms;
+        };
+        std::vector<VProfDetail> sortedVp = m.vprof_details;
+        double maxV = 1.0;
+        for (const auto& d : sortedVp) maxV = std::max(maxV, valOf(d));
+        // Order by VprofOrder first
+        const auto& ord = MatchPresentation::VprofOrder();
+        std::sort(sortedVp.begin(), sortedVp.end(), [&](const VProfDetail& a, const VProfDetail& b) {
+            auto idxOf = [&](const std::string& n) {
+                for (size_t i = 0; i < ord.size(); i++) if (ord[i] == n) return (int)i;
+                return 999;
+            };
+            int ia = idxOf(a.metric_name), ib = idxOf(b.metric_name);
+            if (ia != ib) return ia < ib;
+            return valOf(a) > valOf(b);
+        });
+        int maxRows = std::min<int>(10, (int)sortedVp.size());
+        for (int i = 0; i < maxRows; i++) {
+            const auto& d = sortedVp[(size_t)i];
+            double v = valOf(d);
+            bool isBadPres = (d.metric_name == "Present_RenderDevice" && v >= 1.2 && vprofMetric_ == "max1s_p50_ms");
+            gfx.DrawTextStr(MatchPresentation::VprofZh(d.metric_name), D2D1::RectF(x0, ly, x0 + leftW - 90.0f, ly + 18.0f), 13.0f, 400, p.text);
+            gfx.DrawTextStr(MatchPresentation::FmtNum(v, 2) + " ms", D2D1::RectF(x0 + leftW - 90.0f, ly, x0 + leftW, ly + 18.0f),
+                            13.0f, 400, isBadPres ? p.bad : p.text, TextAlign::Right);
+            float frac = (float)std::clamp(v / maxV, 0.01, 1.0);
+            D2D1_RECT_F tr = D2D1::RectF(x0, ly + 22.0f, x0 + leftW, ly + 28.0f);
+            gfx.FillRoundRect(tr, 3.0f, p.track_bg);
+            gfx.FillRoundRect(D2D1::RectF(x0, ly + 22.0f, x0 + leftW * frac, ly + 28.0f), 3.0f, isBadPres ? p.bad : p.blue);
+            ly += 38.0f;
+        }
+
+        // Right: Network + System params
+        float ry = y;
+        gfx.DrawTextStr("网络与系统参数", D2D1::RectF(rx0, ry, rx0 + rightW, ry + 30.0f), 17.0f, 700, p.text);
+        ry += 40.0f;
+        if (m.ping_p50) {
+            float c0 = rx0, c1 = rx0 + rightW * 0.46f, c2 = rx0 + rightW * 0.64f, c3 = rx0 + rightW * 0.82f;
+            gfx.DrawTextStr("方向", D2D1::RectF(c0, ry, c1, ry + 22), 12.5f, 400, p.text_muted);
+            gfx.DrawTextStr("丢包", D2D1::RectF(c1, ry, c2, ry + 22), 12.5f, 400, p.text_muted, TextAlign::Right);
+            gfx.DrawTextStr("乱序", D2D1::RectF(c2, ry, c3, ry + 22), 12.5f, 400, p.text_muted, TextAlign::Right);
+            gfx.DrawTextStr("抖动 <1ms", D2D1::RectF(c3, ry, rx0 + rightW, ry + 22), 12.5f, 400, p.text_muted, TextAlign::Right);
+            ry += 26.0f;
+            gfx.DrawLine(rx0, std::round(ry) + 0.5f, rx0 + rightW, std::round(ry) + 0.5f, p.border, 1.0f);
+
+            auto netRow = [&](const char* dir, std::optional<double> drop, std::optional<double> ooo, std::optional<double> jit, bool checkOoo) {
+                ry += 4.0f;
+                gfx.DrawTextStr(dir, D2D1::RectF(c0, ry, c1, ry + 26), 13.0f, 400, p.text);
+                gfx.DrawTextStr(MatchPresentation::FmtNum(drop, 2) + "%", D2D1::RectF(c1, ry, c2, ry + 26), 13.0f, 400,
+                                (drop && *drop >= 0.5) ? p.bad : p.text, TextAlign::Right);
+                gfx.DrawTextStr(MatchPresentation::FmtNum(ooo, 2) + "%", D2D1::RectF(c2, ry, c3, ry + 26), 13.0f, 400,
+                                (checkOoo && ooo && *ooo >= 2.0) ? p.warn : p.text, TextAlign::Right);
+                gfx.DrawTextStr(MatchPresentation::FmtNum(jit, 1) + "%", D2D1::RectF(c3, ry, rx0 + rightW, ry + 26), 13.0f, 400, p.text, TextAlign::Right);
+                ry += 30.0f;
+                gfx.DrawLine(rx0, std::round(ry) + 0.5f, rx0 + rightW, std::round(ry) + 0.5f, p.border_hair, 1.0f);
+            };
+            netRow("下载（服务器→本机）", m.dl_drop_pct, m.dl_ooo_pct, m.dl_jitter_lt1_pct, true);
+            netRow("上传（本机→服务器）", m.ul_drop_pct, m.ul_ooo_pct, m.ul_jitter_lt1_pct, false);
+            ry += 16.0f;
+        } else {
+            gfx.DrawTextStr("本局为离线对局，无联机网络统计", D2D1::RectF(rx0, ry, rx0 + rightW, ry + 24.0f), 13.0f, 400, p.text_muted);
+            ry += 34.0f;
+            gfx.DrawLine(rx0, std::round(ry) + 0.5f, rx0 + rightW, std::round(ry) + 0.5f, p.border_hair, 1.0f);
+            ry += 14.0f;
+        }
+
+        std::string pingDist = m.ping_p50 ? ("通常 " + std::to_string(*m.ping_p50) + " / P95 " + MatchPresentation::FmtNumInt(m.ping_p95) + " / 峰值 " + MatchPresentation::FmtNumInt(m.ping_p98) + " ms") : "-";
+        std::string spikeStr = m.spike_p95_fps ? (MatchPresentation::FmtNum(*m.spike_p95_fps, 0) + " FPS · " + MatchPresentation::FmtNum(m.frame_1s95_ms, 2) + " ms") : "-";
+        std::string kvs[8][2] = {
+            { "本局显卡", m.gpu_name.empty() ? "-" : m.gpu_name },
+            { "显卡驱动版本", m.driver_ver.empty() ? "-" : m.driver_ver },
+            { "底层显示模式", MatchPresentation::FmtDisplayModeRaw(m.swapchain_mode) },
+            { "延迟分布", pingDist },
+            { "对局服务器 IP", m.server_ip.empty() ? "-" : m.server_ip },
+            { "有效 / 排除帧数", std::to_string(m.total_frames) + " / " + std::to_string(m.excluded_frames) },
+            { "偶发卡顿低帧", spikeStr },
+            { "显卡提交 (每秒最慢)", m.present_1s50_ms ? (MatchPresentation::FmtNum(*m.present_1s50_ms, 2) + " ms") : "-" }
+        };
+        float halfW = (rightW - 18.0f) * 0.5f;
+        for (int i = 0; i < 8; i++) {
+            int r = i / 2, c = i % 2;
+            float ix = rx0 + c * (halfW + 18.0f);
+            float iy = ry + r * 52.0f;
+            gfx.DrawTextStr(kvs[i][0], D2D1::RectF(ix, iy, ix + halfW, iy + 18.0f), 12.0f, 400, p.text_muted);
+            gfx.DrawTextStr(kvs[i][1], D2D1::RectF(ix, iy + 20.0f, ix + halfW, iy + 40.0f), 13.0f, 400, p.text);
+            gfx.DrawLine(ix, std::round(iy + 46.0f) + 0.5f, ix + halfW, std::round(iy + 46.0f) + 0.5f, p.border_hair, 1.0f);
+        }
+        ry += 4 * 52.0f + 12.0f;
+        y = std::max(ly, ry) + 14.0f;
+    }
+
+    // Recent Matches Table
+    gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
+    y += 14.0f;
+    gfx.DrawTextStr("最近对局", D2D1::RectF(x0, y, x0 + 160.0f, y + 26.0f), 17.0f, 700, p.text);
+    DrawButton(gfx, p, D2D1::RectF(x0 + cw - 96.0f, y - 2.0f, x0 + cw, y + 26.0f), "btn_all_matches", "查看全部 →", false, [this]() {
+        SwitchTab("matches");
+    });
+    y += 34.0f;
+
+    // Columns
+    float fixedSum = 122 + 96 + 92 + 92 + 96 + 134;
+    float remW = std::max(240.0f, cw - fixedSum - 20.0f);
+    float colW[8] = { 122, remW * 0.44f, 96, 92, 92, 96, 134, remW * 0.56f };
+    float colX[8];
+    colX[0] = x0 + 10.0f;
+    for (int i = 1; i < 8; i++) colX[i] = colX[i - 1] + colW[i - 1];
+
+    const char* hdr[8] = { "时间", "地图", "时长", "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包", "状态" };
+    TextAlign alg[8] = { TextAlign::Left, TextAlign::Left, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Left };
+    for (int i = 0; i < 8; i++) {
+        float lx = colX[i] + (i == 7 ? 26.0f : 0.0f);
+        D2D1_RECT_F hr = D2D1::RectF(lx, y, colX[i] + colW[i], y + 28.0f);
+        gfx.DrawTextStr(hdr[i], hr, 12.5f, 400, p.text_muted, alg[i]);
+        if (i == 5) RegisterHit(hr, "rec_p01_tip", nullptr, kLowFpsTip);
+    }
+    y += 30.0f;
+    gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
+
+    int take = std::min<int>(6, (int)recentMatches_.size());
+    for (int i = 0; i < take; i++) {
+        const auto& rm = recentMatches_[(size_t)i];
+        bool isSel = (rm.id == m.id);
+        std::string rid = "rec_row_" + std::to_string(rm.id);
+        D2D1_RECT_F rr = D2D1::RectF(x0, y, x0 + cw, y + 36.0f);
+        if (isSel) gfx.FillRect(rr, p.selected_row);
+        else if (IsHovered(rid)) gfx.FillRect(rr, p.surface_hover);
+
+        auto st = MatchPresentation::GetShortStatus(rm);
+        D2D1_COLOR_F stCol = st.level == "bad" ? p.bad : (st.level == "warn" ? p.warn : (isSel ? p.text_sec : p.text_muted));
+        std::string netStr = rm.ping_p50 ? (std::to_string(*rm.ping_p50) + "ms / " + MatchPresentation::FmtNum(std::max(rm.dl_drop_pct.value_or(0.0), rm.ul_drop_pct.value_or(0.0)), 1) + "%") : "-";
+        std::string vals[8] = {
+            MatchPresentation::FmtShortTime(rm.ended_at),
+            MatchPresentation::MapZh(rm.map_name),
+            MatchPresentation::FmtDur(rm.valid_sec),
+            MatchPresentation::FmtNum(rm.avg_fps, 0),
+            MatchPresentation::FmtNum(rm.p1_fps, 0),
+            MatchPresentation::FmtNum(rm.p01_fps_est, 0),
+            netStr,
+            st.text
+        };
+        for (int c = 0; c < 8; c++) {
+            float lx = colX[c] + (c == 7 ? 26.0f : 0.0f);
+            gfx.DrawTextStr(vals[c], D2D1::RectF(lx, y, colX[c] + colW[c], y + 36.0f), 13.0f, 400, c == 7 ? stCol : p.text, alg[c]);
+        }
+        int mid = rm.id;
+        RegisterHit(rr, rid, [this, mid]() { LoadReportData(mid); Invalidate(); });
+        y += 36.0f;
+        gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border_hair, 1.0f);
+    }
+}
+
+// ---------------- Tab 2: Trends (统计) Page ----------------
+void AppWindow::RenderTrendsPage(D2DEngine& gfx, const Palette& p, float x0, float cw, float& y) {
+    // Filter toolbar
+    float fx = x0;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 178.0f, y + 32.0f), "tr_map", trMapOpts_, trMap_, [this](const std::string& v) {
+        trMap_ = v; SyncTrendFilters("map"); LoadTrendsData();
+    });
+    fx += 188.0f;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 158.0f, y + 32.0f), "tr_mode", trModeOpts_, trMode_, [this](const std::string& v) {
+        trMode_ = v; SyncTrendFilters("mode"); LoadTrendsData();
+    });
+    fx += 168.0f;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 112.0f, y + 32.0f), "tr_days", trDaysOpts_, trDays_, [this](const std::string& v) {
+        trDays_ = v; SyncTrendFilters("days"); LoadTrendsData();
+    });
+
+    DrawButton(gfx, p, D2D1::RectF(x0 + cw - 118.0f, y, x0 + cw, y + 32.0f), "btn_add_ms", "添加变更节点", true, [this]() {
+        OpenMilestoneModal(nullptr);
+    });
+    y += 48.0f;
+
+    // Chart Card
+    float cardH = 330.0f;
+    gfx.FillRoundRect(D2D1::RectF(x0, y, x0 + cw, y + cardH), 6.0f, p.surface);
+    gfx.StrokeRoundRect(D2D1::RectF(x0, y, x0 + cw, y + cardH), 6.0f, p.border);
+
+    std::string title = (!trMap_.empty() ? (MatchPresentation::MapZh(trMap_) + " ") : "") +
+                        "帧率统计 (" + std::to_string(trendMatches_.size()) + " 局)";
+    gfx.DrawTextStr(title, D2D1::RectF(x0 + 20.0f, y + 14.0f, x0 + 420.0f, y + 42.0f), 17.5f, 700, p.text);
+
+    // Right header: [折线 | 柱状] + divider + 3 series legend toggles
+    std::vector<SelectOption> cOpts = { { "line", "折线" }, { "bar", "柱状" } };
+    float segW = 94.0f;
+    float segX = x0 + cw - 20.0f - segW;
+    DrawSegGroup(gfx, p, segX, y + 14.0f, 28.0f, cOpts, trendChart_.is_bar_mode ? "bar" : "line", "chart_mode",
+                 [this](const std::string& v) { SetTrendChartBar(v == "bar", true); });
+
+    float sepX = segX - 15.0f;
+    gfx.DrawLine(std::round(sepX) + 0.5f, y + 21.0f, std::round(sepX) + 0.5f, y + 35.0f, p.border, 1.0f);
+
+    struct LegSpec { const char* lbl; D2D1_COLOR_F col; bool* flag; const char* id; const char* tip; };
+    LegSpec legs[3] = {
+        { "0.1% Low", p.ok, &trendChart_.show_p01, "leg_p01", kLowFpsTip },
+        { "1% Low", p.blue, &trendChart_.show_p1, "leg_p1", "" },
+        { "平均帧", p.accent, &trendChart_.show_avg, "leg_avg", "" }
+    };
+    float lx = sepX - 14.0f;
+    for (int i = 0; i < 3; i++) {
+        float lw = gfx.MeasureTextWidth(legs[i].lbl, 13.0f, 400);
+        float itemW = 18.0f + lw;
+        lx -= itemW;
+        D2D1_RECT_F hr = D2D1::RectF(lx, y + 14.0f, lx + itemW, y + 42.0f);
+        D2D1_RECT_F sw = D2D1::RectF(lx, y + 23.0f, lx + 10.0f, y + 33.0f);
+        if (*legs[i].flag) gfx.FillRoundRect(sw, 2.5f, legs[i].col);
+        else gfx.StrokeRoundRect(sw, 2.5f, legs[i].col, 1.5f);
+        gfx.DrawTextStr(legs[i].lbl, D2D1::RectF(lx + 16.0f, y + 14.0f, lx + itemW + 4.0f, y + 42.0f),
+                        13.0f, 400, *legs[i].flag ? p.text_sec : p.text_muted);
+        bool* flagPtr = legs[i].flag;
+        RegisterHit(hr, legs[i].id, [this, flagPtr]() { *flagPtr = !(*flagPtr); Invalidate(); }, legs[i].tip);
+        lx -= 16.0f;
+    }
+
+    trendChart_.Render(gfx, p, D2D1::RectF(x0 + 12.0f, y + 50.0f, x0 + cw - 12.0f, y + cardH - 10.0f));
+    y += cardH + 20.0f;
+
+    // 2-Column Compare (1.35*) & Milestones (0.65*)
+    gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
+    y += 18.0f;
+    float gap2 = 36.0f;
+    float leftW = (cw - gap2) * (1.35f / 2.0f);
+    float rightW = cw - gap2 - leftW;
+    float rx0 = x0 + leftW + gap2;
+
+    // Left: A/B Compare
+    float ly = y;
+    gfx.DrawTextStr("变更前后对比", D2D1::RectF(x0, ly, x0 + 160.0f, ly + 32.0f), 17.5f, 700, p.text);
+    std::vector<SelectOption> msOpts;
+    if (milestones_.empty()) msOpts.push_back({ "", "请先添加变更节点" });
+    else for (const auto& ms : milestones_) {
+        std::string tStr = MatchPresentation::FmtMilestoneTime(ms.event_date);
+        if (tStr.size() > 16) tStr = tStr.substr(0, 16);
+        msOpts.push_back({ std::to_string(ms.id), tStr + " · " + ms.title });
+    }
+    std::vector<SelectOption> winOpts = { {"7","±7 天"},{"14","±14 天"},{"30","±30 天"},{"adj","相邻节点"} };
+    DrawDropdownBtn(gfx, p, D2D1::RectF(x0 + leftW - 96.0f, ly, x0 + leftW, ly + 30.0f), "ab_win", winOpts, abWindow_, [this](const std::string& v) {
+        abWindow_ = v; LoadAbCompareData();
+    });
+    DrawDropdownBtn(gfx, p, D2D1::RectF(x0 + leftW - 364.0f, ly, x0 + leftW - 104.0f, ly + 30.0f), "ab_ms", msOpts,
+                    abMilestoneId_ > 0 ? std::to_string(abMilestoneId_) : "", [this](const std::string& v) {
+        abMilestoneId_ = std::atoi(v.c_str()); LoadAbCompareData();
+    });
+    ly += 42.0f;
+
+    if (milestones_.empty()) {
+        gfx.DrawTextStr("添加变更节点后，这里会自动统计该日期前后各 14 天的帧率变化。", D2D1::RectF(x0, ly, x0 + leftW, ly + 40.0f), 13.0f, 400, p.text_sec, TextAlign::Left, VAlign::Top, true);
+        ly += 44.0f;
+    } else if (abResult_) {
+        if (trMap_.empty()) {
+            gfx.DrawTextStr("提示：建议筛选单张地图对比，避免不同地图负载差异", D2D1::RectF(x0, ly, x0 + leftW, ly + 18.0f), 12.0f, 400, p.text_muted);
+            ly += 22.0f;
+        }
+        gfx.DrawTextStr(abCaption_, D2D1::RectF(x0, ly, x0 + leftW, ly + 18.0f), 12.0f, 400, p.text_sec);
+        ly += 22.0f;
+        if (!abSnapshotSummary_.empty()) {
+            D2D1_RECT_F sr = D2D1::RectF(x0, ly, x0 + leftW, ly + 18.0f);
+            gfx.DrawTextStr(abSnapshotSummary_, sr, 12.0f, 400, p.text_muted);
+            RegisterHit(sr, "ab_snap_tip", nullptr, abSnapshotTip_);
+            ly += 24.0f;
+        }
+        float ac0 = x0, ac1 = x0 + leftW * 0.42f, ac2 = x0 + leftW * 0.62f, ac3 = x0 + leftW * 0.82f;
+        auto abRow = [&](const char* k, const std::string& bv, const std::string& av, const std::string& dv, D2D1_COLOR_F dCol, bool isHdr) {
+            D2D1_COLOR_F bc = isHdr ? p.text_muted : p.text;
+            gfx.DrawTextStr(k, D2D1::RectF(ac0, ly, ac1, ly + 30.0f), 13.0f, 400, bc);
+            gfx.DrawTextStr(bv, D2D1::RectF(ac1, ly, ac2, ly + 30.0f), 13.0f, 400, bc, TextAlign::Right);
+            gfx.DrawTextStr(av, D2D1::RectF(ac2, ly, ac3, ly + 30.0f), 13.0f, 400, bc, TextAlign::Right);
+            gfx.DrawTextStr(dv, D2D1::RectF(ac3, ly, x0 + leftW, ly + 30.0f), 13.0f, isHdr ? 400 : 700, isHdr ? p.text_muted : dCol, TextAlign::Right);
+            ly += 31.0f;
+            gfx.DrawLine(x0, std::round(ly) + 0.5f, x0 + leftW, std::round(ly) + 0.5f, isHdr ? p.border : p.border_hair, 1.0f);
+        };
+        auto abMetric = [&](const char* k, std::optional<double> bv, std::optional<double> av, int dig, bool lowerBetter) {
+            std::string diffTxt = "-";
+            D2D1_COLOR_F dc = p.text;
+            if (bv && av) {
+                double d = *av - *bv;
+                diffTxt = (d >= 0 ? "+" : "") + MatchPresentation::FmtNum(d, dig);
+                bool good = lowerBetter ? (d < -0.05) : (d > 0.5);
+                bool bad = lowerBetter ? (d > 0.05) : (d < -0.5);
+                if (good) dc = p.ok; else if (bad) dc = p.bad;
+            }
+            abRow(k, MatchPresentation::FmtNum(bv, dig), MatchPresentation::FmtNum(av, dig), diffTxt, dc, false);
+        };
+        abRow("指标", "变更前", "变更后", "变化", p.text_muted, true);
+        abRow("对局数", std::to_string(abResult_->before.count), std::to_string(abResult_->after.count), "-", p.text_muted, false);
+        abMetric("平均帧", abResult_->before.avg_fps.avg, abResult_->after.avg_fps.avg, 0, false);
+        abMetric("1% Low", abResult_->before.p1_fps.avg, abResult_->after.p1_fps.avg, 0, false);
+        abMetric("0.1% Low", abResult_->before.p01_fps_est.avg, abResult_->after.p01_fps_est.avg, 0, false);
+        abMetric("显卡提交 (ms)", abResult_->before.present_1s50_ms.avg, abResult_->after.present_1s50_ms.avg, 2, true);
+    }
+
+    // Right: Milestones list
+    float ry = y;
+    gfx.DrawTextStr("已记录的变更节点", D2D1::RectF(rx0, ry, rx0 + rightW, ry + 32.0f), 17.5f, 700, p.text);
+    ry += 42.0f;
+    if (milestones_.empty()) {
+        gfx.DrawTextStr("还没有变更节点。点击右上角“添加变更节点”，例如记录换 CPU、换驱动或卸载监控软件的时间。",
+                        D2D1::RectF(rx0, ry, rx0 + rightW, ry + 64.0f), 13.0f, 400, p.text_sec, TextAlign::Left, VAlign::Top, true);
+        ry += 68.0f;
+    } else {
+        for (size_t i = 0; i < milestones_.size(); i++) {
+            const auto& ms = milestones_[i];
+            float rowStart = ry;
+            gfx.DrawTextStr(ms.title, D2D1::RectF(rx0, ry, rx0 + rightW - 76.0f, ry + 20.0f), 13.5f, 600, p.text);
+            std::string meta = MatchPresentation::FmtMilestoneTime(ms.event_date);
+            if (!ms.category.empty()) meta += " · " + ms.category;
+            if (!ms.note.empty()) meta += " · " + ms.note;
+            gfx.DrawTextStr(meta, D2D1::RectF(rx0, ry + 22.0f, rx0 + rightW - 76.0f, ry + 40.0f), 12.5f, 400, p.text_sec);
+            float rh = 48.0f;
+            if (ms.hw_snapshot && !ms.hw_snapshot->summary.empty()) {
+                D2D1_RECT_F sr = D2D1::RectF(rx0, ry + 42.0f, rx0 + rightW - 10.0f, ry + 60.0f);
+                gfx.DrawTextStr("快照：" + ms.hw_snapshot->summary, sr, 11.5f, 400, p.text_muted);
+                RegisterHit(sr, "ms_snap_" + std::to_string(ms.id), nullptr, ms.hw_snapshot->BuildToolTip());
+                rh = 66.0f;
+            }
+            Milestone copyMs = ms;
+            int mid = ms.id;
+            D2D1_RECT_F rEdit = D2D1::RectF(rx0 + rightW - 72.0f, rowStart + 2.0f, rx0 + rightW - 38.0f, rowStart + 24.0f);
+            D2D1_RECT_F rDel = D2D1::RectF(rx0 + rightW - 34.0f, rowStart + 2.0f, rx0 + rightW, rowStart + 24.0f);
+            gfx.DrawTextStr("编辑", rEdit, 12.5f, 400, IsHovered("ms_edit_" + std::to_string(mid)) ? p.text : p.text_sec, TextAlign::Center);
+            gfx.DrawTextStr("删除", rDel, 12.5f, 400, IsHovered("ms_del_" + std::to_string(mid)) ? p.bad : p.text_sec, TextAlign::Center);
+            RegisterHit(rEdit, "ms_edit_" + std::to_string(mid), [this, copyMs]() { OpenMilestoneModal(&copyMs); });
+            RegisterHit(rDel, "ms_del_" + std::to_string(mid), [this, mid]() {
+                core_.store.DeleteMilestone(mid);
+                LoadTrendsData();
+                ShowToast("已删除节点");
+                Invalidate();
+            });
+            ry += rh;
+            gfx.DrawLine(rx0, std::round(ry) + 0.5f, rx0 + rightW, std::round(ry) + 0.5f, p.border_hair, 1.0f);
+            ry += 6.0f;
+        }
+    }
+    y = std::max(ly, ry) + 24.0f;
+
+    // Server stats table
+    gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
+    y += 16.0f;
+    gfx.DrawTextStr("服务器线路统计", D2D1::RectF(x0, y, x0 + 240.0f, y + 26.0f), 17.5f, 700, p.text);
+    y += 34.0f;
+    if (serverStats_.empty()) {
+        gfx.DrawTextStr("当前时间范围内暂无联机服务器统计", D2D1::RectF(x0, y, x0 + 360.0f, y + 24.0f), 13.0f, 400, p.text_sec);
+        y += 30.0f;
+    } else {
+        float scX[7] = { x0 + 8, x0 + cw * 0.28f, x0 + cw * 0.37f, x0 + cw * 0.50f, x0 + cw * 0.63f, x0 + cw * 0.76f, x0 + cw * 0.88f };
+        float scR[7] = { scX[1], scX[2], scX[3], scX[4], scX[5], scX[6], x0 + cw - 8 };
+        const char* sh[7] = { "服务器 / 节点", "局数", "通常延迟", "下载丢包", "上传丢包", "下载乱序", "1ms 稳定率" };
+        for (int i = 0; i < 7; i++) gfx.DrawTextStr(sh[i], D2D1::RectF(scX[i], y, scR[i], y + 26.0f), 12.5f, 400, p.text_muted, i == 0 ? TextAlign::Left : TextAlign::Right);
+        y += 28.0f;
+        gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
+
+        int maxS = std::min<int>(12, (int)serverStats_.size());
+        for (int i = 0; i < maxS; i++) {
+            const auto& sr = serverStats_[(size_t)i];
+            std::string ipLbl = sr.server_ip;
+            if (!sr.region_label.empty()) ipLbl += " (" + sr.region_label + ")";
+            std::string sv[7] = {
+                ipLbl, std::to_string(sr.matches),
+                sr.avg_ping_p50 ? (MatchPresentation::FmtNum(*sr.avg_ping_p50, 0) + " ms") : "-",
+                MatchPresentation::FmtNum(sr.avg_dl_drop, 2) + "%",
+                MatchPresentation::FmtNum(sr.avg_ul_drop, 2) + "%",
+                MatchPresentation::FmtNum(sr.avg_dl_ooo, 2) + "%",
+                MatchPresentation::FmtNum(sr.avg_jitter_lt1, 1) + "%"
+            };
+            for (int c = 0; c < 7; c++) {
+                D2D1_COLOR_F col = p.text;
+                if (c == 3 && sr.avg_dl_drop && *sr.avg_dl_drop >= 0.5) col = p.bad;
+                if (c == 4 && sr.avg_ul_drop && *sr.avg_ul_drop >= 0.5) col = p.bad;
+                if (c == 5 && sr.avg_dl_ooo && *sr.avg_dl_ooo >= 2.0) col = p.warn;
+                gfx.DrawTextStr(sv[c], D2D1::RectF(scX[c], y, scR[c], y + 34.0f), 13.0f, 400, col, c == 0 ? TextAlign::Left : TextAlign::Right);
+            }
+            y += 34.0f;
+            gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border_hair, 1.0f);
+        }
+    }
+}
+
+// ---------------- Tab 3: Matches (对局) Page ----------------
+void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, float cw, float& y) {
+    float fx = x0;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 178.0f, y + 32.0f), "m_map", mMapOpts_, mMap_, [this](const std::string& v) {
+        mMap_ = v; SyncMatchFilters("map"); LoadMatchesData();
+    });
+    fx += 188.0f;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 162.0f, y + 32.0f), "m_mode", mModeOpts_, mMode_, [this](const std::string& v) {
+        mMode_ = v; SyncMatchFilters("mode"); LoadMatchesData();
+    });
+    fx += 176.0f;
+    DrawCheckbox(gfx, p, fx, y, "m_noise", "隐藏 <60 秒短局", mHideNoise_, [this]() {
+        mHideNoise_ = !mHideNoise_; SyncMatchFilters("flag"); LoadMatchesData(); Invalidate();
+    });
+    fx += 140.0f;
+    DrawCheckbox(gfx, p, fx, y, "m_anom", "只看异常局", mAnomalyOnly_, [this]() {
+        mAnomalyOnly_ = !mAnomalyOnly_; SyncMatchFilters("flag"); LoadMatchesData(); Invalidate();
+    });
+    gfx.DrawTextStr("共 " + std::to_string(allMatches_.size()) + " 局",
+                    D2D1::RectF(x0 + cw - 120.0f, y, x0 + cw, y + 32.0f), 13.0f, 400, p.text_sec, TextAlign::Right);
+    y += 46.0f;
+
+    float fixedSum = 112 + 82 + 84 + 74 + 74 + 78 + 66 + 118;
+    float remW = std::max(220.0f, cw - fixedSum - 20.0f);
+    float colW[10] = { 112, remW * 0.44f, 82, 84, 74, 74, 78, 66, 118, remW * 0.56f };
+    float colX[10];
+    colX[0] = x0 + 10.0f;
+    for (int i = 1; i < 10; i++) colX[i] = colX[i - 1] + colW[i - 1];
+
+    const char* hdrs[10] = { "时间", "地图", "类型", "时长", "平均帧", "1% Low", "0.1% Low", "落差", "延迟 / 丢包", "状态" };
+    const char* sKeys[10] = { "ended_at", "", "", "valid_sec", "avg_fps", "p1_fps", "p01_fps_est", "gap", "ping_p50", "" };
+    TextAlign alg[10] = { TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Left };
+
+    for (int i = 0; i < 10; i++) {
+        bool act = sKeys[i][0] != '\0' && matchSortField_ == sKeys[i];
+        std::string txt = act ? (std::string(hdrs[i]) + (matchSortDesc_ ? " ▾" : " ▴")) : hdrs[i];
+        float lx = colX[i] + (i == 9 ? 24.0f : 0.0f);
+        D2D1_RECT_F hr = D2D1::RectF(lx, y, colX[i] + colW[i], y + 30.0f);
+        gfx.DrawTextStr(txt, hr, 12.5f, act ? 700 : 400, act ? p.text : p.text_muted, alg[i]);
+        if (sKeys[i][0] != '\0') {
+            std::string sk = sKeys[i];
+            RegisterHit(hr, "sort_" + sk, [this, sk]() {
+                if (matchSortField_ == sk) matchSortDesc_ = !matchSortDesc_;
+                else { matchSortField_ = sk; matchSortDesc_ = (sk != "ping_p50"); }
+                SortMatchesCache();
+                Invalidate();
+            }, i == 6 ? kLowFpsTip : "");
+        }
+    }
+    y += 32.0f;
+    gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
+
+    if (allMatches_.empty()) {
+        gfx.DrawTextStr("无匹配对局", D2D1::RectF(x0 + 10.0f, y + 12.0f, x0 + 200.0f, y + 36.0f), 13.0f, 400, p.text_sec);
+        y += 44.0f;
+        return;
+    }
+
+    int showCount = std::min<int>(matchesDisplayLimit_, (int)allMatches_.size());
+    float viewTop = 54.0f - 60.0f, viewBot = winH_ + 60.0f;
+    for (int i = 0; i < showCount; i++) {
+        D2D1_RECT_F rr = D2D1::RectF(x0, y, x0 + cw, y + 36.0f);
+        // Virtualized skip for off-screen rows (keeps 5000 rows rendering in <1ms!)
+        if (rr.bottom >= viewTop && rr.top <= viewBot) {
+            const auto& m = allMatches_[(size_t)i];
+            std::string rid = "mrow_" + std::to_string(m.id);
+            if (IsHovered(rid)) gfx.FillRect(rr, p.surface_hover);
+
+            std::optional<int> gap;
+            if (m.p1_fps > 0 && m.p01_fps_est) gap = (int)std::llround(m.p1_fps - *m.p01_fps_est);
+            D2D1_COLOR_F gapCol = (gap && *gap >= 100) ? p.bad : ((gap && *gap >= 80) ? p.warn : ((gap && *gap < 0) ? p.text_muted : p.text));
+            std::string gapTxt = gap ? (*gap > 0 ? ("-" + std::to_string(*gap)) : ("+" + std::to_string(std::abs(*gap)))) : "-";
+            std::string netStr = m.ping_p50 ? (std::to_string(*m.ping_p50) + "ms / " + MatchPresentation::FmtNum(std::max(m.dl_drop_pct.value_or(0.0), m.ul_drop_pct.value_or(0.0)), 1) + "%") : "-";
+            auto st = MatchPresentation::GetShortStatus(m);
+            D2D1_COLOR_F stCol = st.level == "bad" ? p.bad : (st.level == "warn" ? p.warn : p.text_muted);
+
+            std::string vals[10] = {
+                MatchPresentation::FmtShortTime(m.ended_at),
+                MatchPresentation::MapZh(m.map_name),
+                MatchPresentation::FormatModeWithSource(m),
+                MatchPresentation::FmtDur(m.valid_sec),
+                MatchPresentation::FmtNum(m.avg_fps, 0),
+                MatchPresentation::FmtNum(m.p1_fps, 0),
+                MatchPresentation::FmtNum(m.p01_fps_est, 0),
+                gapTxt, netStr, st.text
+            };
+            for (int c = 0; c < 10; c++) {
+                float lx = colX[c] + (c == 9 ? 24.0f : 0.0f);
+                D2D1_COLOR_F col = p.text;
+                if (c == 2) col = p.text_sec;
+                else if (c == 7) col = gapCol;
+                else if (c == 9) col = stCol;
+                gfx.DrawTextStr(vals[c], D2D1::RectF(lx, y, colX[c] + colW[c], y + 36.0f), 13.0f, 400, col, alg[c]);
+            }
+            int mid = m.id;
+            RegisterHit(rr, rid, [this, mid]() { LoadReportData(mid); SwitchTab("report"); });
+            gfx.DrawLine(x0, std::round(y + 36.0f) + 0.5f, x0 + cw, std::round(y + 36.0f) + 0.5f, p.border_hair, 1.0f);
+        }
+        y += 36.0f;
+    }
+
+    if ((int)allMatches_.size() > showCount) {
+        int rem = (int)allMatches_.size() - showCount;
+        DrawButton(gfx, p, D2D1::RectF(x0 + (cw - 160.0f) * 0.5f, y + 14.0f, x0 + (cw + 160.0f) * 0.5f, y + 46.0f),
+                   "m_more", "展开剩余 " + std::to_string(rem) + " 局", false, [this]() {
+            matchesDisplayLimit_ += 250;
+            Invalidate();
+        });
+        y += 58.0f;
+    }
+}
+
+// ---------------- Modals ----------------
+void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) {
+    gfx.FillRect(D2D1::RectF(0, 0, W, H), p.modal_scrim);
+
+    if (modal_ == ModalType::DirAndGuide) {
+        float mw = std::min(680.0f, W - 48.0f);
+        float mh = 510.0f;
+        float mx = (W - mw) * 0.5f, my = (H - mh) * 0.5f;
+        gfx.FillRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.surface);
+        gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
+
+        gfx.DrawTextStr("日志目录与全平台配置引导", D2D1::RectF(mx + 24, my + 18, mx + mw - 60, my + 48), 18.0f, 700, p.text);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 54, my + 18, mx + mw - 20, my + 46), "m_close", "×", false, [this]() { CloseModal(); }, "", true);
+
+        // Status cards
+        float y = my + 62.0f;
+        gfx.FillRoundRect(D2D1::RectF(mx + 24, y, mx + mw - 24, y + 104), 6.0f, p.bg);
+        gfx.StrokeRoundRect(D2D1::RectF(mx + 24, y, mx + mw - 24, y + 104), 6.0f, p.border);
+        gfx.DrawTextStr("完美世界竞技平台（pwa_*.log）：已检测到 " + std::to_string(modalDiag_.pwa_log_count) + " 份日志（免配置）",
+                        D2D1::RectF(mx + 38, y + 12, mx + mw - 38, y + 34), 13.0f, 400, modalDiag_.pwa_log_count > 0 ? p.ok : p.text_sec);
+        std::string optSt = modalDiag_.has_condebug
+            ? (modalDiag_.has_append ? "Steam 启动选项：已配置 -condebug -consolelog_append" : "Steam 启动选项：已配 -condebug（建议补 -consolelog_append 防覆盖）")
+            : "Steam 启动选项：未检测到 -condebug（仅影响官匹/FACEIT/5E/社区服）";
+        gfx.DrawTextStr(optSt, D2D1::RectF(mx + 38, y + 40, mx + mw - 38, y + 62), 13.0f, 400,
+                        (modalDiag_.has_condebug && modalDiag_.has_append) ? p.ok : p.warn);
+        std::string conSt = modalDiag_.has_console_log
+            ? ("通用日志 console.log：存在（当前 " + MatchPresentation::FmtNum(modalDiag_.console_log_size_mb, 2) + " MB）")
+            : "通用日志 console.log：尚未生成";
+        gfx.DrawTextStr(conSt, D2D1::RectF(mx + 38, y + 68, mx + mw - 38, y + 90), 13.0f, 400, p.text_sec);
+        y += 118.0f;
+
+        // 3-step Steam guide
+        gfx.DrawTextStr("全平台通用配置（Steam 官匹 / 国际服 / FACEIT / 5E / 社区服）：",
+                        D2D1::RectF(mx + 24, y, mx + mw - 24, y + 22), 13.5f, 700, p.text);
+        y += 26.0f;
+        gfx.DrawTextStr("1. 在 Steam 库右键 Counter-Strike 2 → 属性 → 通用 → 启动选项", D2D1::RectF(mx + 24, y, mx + mw - 24, y + 20), 13.0f, 400, p.text_sec);
+        y += 22.0f;
+        gfx.DrawTextStr("2. 在原有启动参数末尾加空格，粘贴下方参数后重启 CS2：", D2D1::RectF(mx + 24, y, mx + mw - 24, y + 20), 13.0f, 400, p.text_sec);
+        y += 26.0f;
+        gfx.FillRoundRect(D2D1::RectF(mx + 24, y, mx + mw - 144, y + 32), 5.0f, p.bg);
+        gfx.StrokeRoundRect(D2D1::RectF(mx + 24, y, mx + mw - 144, y + 32), 5.0f, p.border);
+        gfx.DrawTextStr("-condebug -consolelog_append", D2D1::RectF(mx + 34, y, mx + mw - 150, y + 32), 13.0f, 600, p.text);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 134, y, mx + mw - 24, y + 32), "m_copy_flag", "一键复制参数", true, [this]() {
+            CopyToClipboard("-condebug -consolelog_append");
+            ShowToast("已复制 -condebug -consolelog_append");
+        }, "", true);
+        y += 48.0f;
+
+        // Manual path input frame (hosts native EDIT hEditPath_)
+        gfx.DrawTextStr("当前日志目录（" + MatchPresentation::SourceLabel(core_.log_source) + "）：",
+                        D2D1::RectF(mx + 24, y, mx + mw - 24, y + 20), 13.0f, 400, p.text_sec);
+        y += 24.0f;
+        gfx.FillRoundRect(D2D1::RectF(mx + 20, my + 340, mx + mw - 104, my + 374), 5.0f, p.surface);
+        gfx.StrokeRoundRect(D2D1::RectF(mx + 20, my + 340, mx + mw - 104, my + 374), 5.0f, p.border_strong);
+        if (!IsWindowVisible(hwnd_)) {
+            std::string pathPreview = GetEditTextUtf8(hEditPath_);
+            if (pathPreview.empty()) pathPreview = core_.log_dir;
+            gfx.DrawTextStr(pathPreview, D2D1::RectF(mx + 28, my + 340, mx + mw - 112, my + 374), 13.0f, 400, p.text);
+        }
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 96, my + 341, mx + mw - 24, my + 373), "m_browse", "浏览...", false, [this]() {
+            BrowseDirDialog();
+        }, "", true);
+
+        if (!modalError_.empty()) {
+            gfx.DrawTextStr(modalError_, D2D1::RectF(mx + 24, my + 384, mx + mw - 24, my + 408), 12.5f, 400, p.bad);
+        }
+
+        // Bottom actions
+        float by = my + mh - 52.0f;
+        DrawButton(gfx, p, D2D1::RectF(mx + 24, by, mx + 126, by + 32), "m_auto_dir", "重新自动检测", false, [this]() {
+            std::string err;
+            if (core_.SetLogDir("", true, err)) {
+                SetEditTextUtf8(hEditPath_, core_.log_dir);
+                modalDiag_ = core_.GetLogDiagnostics();
+                modalError_.clear();
+                ReloadAllData();
+                ShowToast("已自动定位目录");
+            } else {
+                modalError_ = err;
+            }
+            Invalidate();
+        }, "", true);
+
+        if (modalDiag_.has_console_log) {
+            DrawButton(gfx, p, D2D1::RectF(mx + 136, by, mx + 266, by + 32), "m_clear_con", "清空 console.log", false, [this]() {
+                std::string err;
+                if (core_.ClearConsoleLog(err)) {
+                    modalDiag_ = core_.GetLogDiagnostics();
+                    modalError_.clear();
+                    ShowToast("已安全归档并清空 console.log");
+                } else {
+                    modalError_ = err;
+                }
+                Invalidate();
+            }, "会先安全归档所有对局再清空日志文件释放空间", true);
+        }
+
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 186, by, mx + mw - 106, by + 32), "m_cancel", "取消", false, [this]() { CloseModal(); }, "", true);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 98, by, mx + mw - 24, by + 32), "m_apply", "应用", true, [this]() {
+            std::string raw = GetEditTextUtf8(hEditPath_);
+            std::string err;
+            if (core_.SetLogDir(raw, false, err)) {
+                ReloadAllData();
+                CloseModal();
+                ShowToast("已更新日志目录");
+            } else {
+                modalError_ = err;
+                Invalidate();
+            }
+        }, "", true);
+    } else if (modal_ == ModalType::Milestone) {
+        float mw = 480.0f, mh = msUseNow_ ? 360.0f : 434.0f;
+        float mx = (W - mw) * 0.5f, my = (H - mh) * 0.5f;
+        gfx.FillRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.surface);
+        gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
+
+        gfx.DrawTextStr(editMilestoneId_ > 0 ? "编辑变更节点" : "添加变更节点",
+                        D2D1::RectF(mx + 24, my + 18, mx + mw - 60, my + 48), 18.0f, 700, p.text);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 54, my + 18, mx + mw - 20, my + 46), "ms_close", "×", false, [this]() { CloseModal(); }, "", true);
+
+        gfx.DrawTextStr("变更名称（例如：换 9800X3D、卸载游戏加加）", D2D1::RectF(mx + 24, my + 60, mx + mw - 24, my + 80), 12.5f, 400, p.text_sec);
+        gfx.FillRoundRect(D2D1::RectF(mx + 24, my + 84, mx + mw - 24, my + 118), 5.0f, p.surface);
+        gfx.StrokeRoundRect(D2D1::RectF(mx + 24, my + 84, mx + mw - 24, my + 118), 5.0f, p.border_strong);
+
+        // Category pills
+        std::vector<SelectOption> cats = { {"硬件","硬件"},{"系统","系统"},{"驱动","驱动"},{"软件","软件"},{"设置","设置"} };
+        DrawSegGroup(gfx, p, mx + 24, my + 130, 28, cats, msCategory_, "ms_cat", [this](const std::string& v) {
+            msCategory_ = v; Invalidate();
+        }, nullptr, true);
+
+        // Time mode toggle
+        std::vector<SelectOption> tModes = { {"now","当前时间（附带硬件快照）"},{"custom","指定历史时间"} };
+        DrawSegGroup(gfx, p, mx + 24, my + 168, 28, tModes, msUseNow_ ? "now" : "custom", "ms_tmode", [this](const std::string& v) {
+            msUseNow_ = (v == "now");
+            SyncModalEditControls();
+            Invalidate();
+        }, nullptr, true);
+
+        float yNoteLbl = msUseNow_ ? (my + 206.0f) : (my + 272.0f);
+        if (!msUseNow_) {
+            gfx.DrawTextStr("时间（格式 YYYY-MM-DD HH:MM）", D2D1::RectF(mx + 24, my + 206, mx + mw - 24, my + 224), 12.0f, 400, p.text_sec);
+            gfx.FillRoundRect(D2D1::RectF(mx + 24, my + 226, mx + mw - 24, my + 260), 5.0f, p.surface);
+            gfx.StrokeRoundRect(D2D1::RectF(mx + 24, my + 226, mx + mw - 24, my + 260), 5.0f, p.border_strong);
+        }
+
+        gfx.DrawTextStr("备注（选填）", D2D1::RectF(mx + 24, yNoteLbl, mx + mw - 24, yNoteLbl + 18), 12.5f, 400, p.text_sec);
+        float yNoteBox = yNoteLbl + 20.0f;
+        gfx.FillRoundRect(D2D1::RectF(mx + 24, yNoteBox, mx + mw - 24, yNoteBox + 34), 5.0f, p.surface);
+        gfx.StrokeRoundRect(D2D1::RectF(mx + 24, yNoteBox, mx + mw - 24, yNoteBox + 34), 5.0f, p.border_strong);
+
+        if (!modalError_.empty()) {
+            gfx.DrawTextStr(modalError_, D2D1::RectF(mx + 24, my + mh - 74, mx + mw - 24, my + mh - 54), 12.5f, 400, p.bad);
+        }
+
+        float by = my + mh - 48.0f;
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 186, by, mx + mw - 106, by + 32), "ms_cancel", "取消", false, [this]() { CloseModal(); }, "", true);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 98, by, mx + mw - 24, by + 32), "ms_save", "保存", true, [this]() {
+            std::string title = GetEditTextUtf8(hEditMsTitle_);
+            while (!title.empty() && (unsigned char)title.front() <= ' ') title.erase(title.begin());
+            while (!title.empty() && (unsigned char)title.back() <= ' ') title.pop_back();
+            if (title.empty()) { modalError_ = "请输入变更名称"; Invalidate(); return; }
+            std::string note = GetEditTextUtf8(hEditMsNote_);
+            std::string ts;
+            std::optional<HardwareSnapshot> snap;
+            if (msUseNow_) {
+                SYSTEMTIME st{}; GetLocalTime(&st);
+                char buf[32];
+                std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d", (int)st.wYear, (int)st.wMonth, (int)st.wDay, (int)st.wHour, (int)st.wMinute, (int)st.wSecond);
+                ts = buf;
+                snap = HardwareSnapshot::FromHardware(core_.hardware);
+            } else {
+                ts = GetEditTextUtf8(hEditMsTime_);
+                if (ts.size() < 10) { modalError_ = "时间格式需为 YYYY-MM-DD 或 YYYY-MM-DD HH:MM"; Invalidate(); return; }
+            }
+            if (editMilestoneId_ > 0) {
+                core_.store.UpdateMilestone(editMilestoneId_, ts, title, msCategory_, note);
+                ShowToast("已更新变更节点");
+            } else {
+                core_.store.AddMilestone(ts, title, msCategory_, note, snap);
+                ShowToast("已添加变更节点");
+            }
+            LoadTrendsData();
+            CloseModal();
+        }, "", true);
+    }
+}
+
+} // namespace cs2log

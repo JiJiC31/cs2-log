@@ -11,10 +11,13 @@ __pycache__/
 *.py[cod]
 
 # Build & temporary artifacts (attach CS2Log.exe to GitHub Releases)
-CS2Log.exe
-PWAStats.exe
+*.exe
+*.o
+*.obj
+*.res
 *.pdb
 *.tmp
+cpp/build/
 capture_*.png
 cs2log-*.png
 pwa-stats-*.png

@@ -1,0 +1,227 @@
+#include "../src/core/app_core.h"
+#include "../src/core/json_min.h"
+#include "../src/core/log_discover.h"
+#include "../src/core/log_parser.h"
+#include "../src/core/presentation.h"
+#include "../src/core/sha1.h"
+
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <unordered_map>
+
+using namespace cs2log;
+namespace fs = std::filesystem;
+
+static int g_fails = 0;
+
+static void Check(bool cond, const char* name, const std::string& detail = "") {
+    if (cond) {
+        std::printf("[PASS] %s%s%s\n", name, detail.empty() ? "" : " :: ", detail.c_str());
+    } else {
+        g_fails++;
+        std::printf("[FAIL] %s%s%s\n", name, detail.empty() ? "" : " :: ", detail.c_str());
+    }
+}
+
+static bool WriteFileStr(const std::string& p, const std::string& data) {
+    HANDLE h = CreateFileW(Utf8ToWide(p).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    BOOL ok = WriteFile(h, data.data(), (DWORD)data.size(), &wr, nullptr);
+    CloseHandle(h);
+    return ok && wr == data.size();
+}
+
+static void SetFileLocalTime(const std::string& p, int y, int m, int d, int hh, int mi, int ss) {
+    HANDLE h = CreateFileW(Utf8ToWide(p).c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    SYSTEMTIME st{};
+    st.wYear = (WORD)y; st.wMonth = (WORD)m; st.wDay = (WORD)d;
+    st.wHour = (WORD)hh; st.wMinute = (WORD)mi; st.wSecond = (WORD)ss;
+    FILETIME localFt{}, utcFt{};
+    SystemTimeToFileTime(&st, &localFt);
+    LocalFileTimeToFileTime(&localFt, &utcFt);
+    SetFileTime(h, nullptr, nullptr, &utcFt);
+    CloseHandle(h);
+}
+
+int main() {
+    SetConsoleOutputCP(CP_UTF8);
+
+    // T1.1 SHA-1 RFC vector
+    Check(ComputeSha1Hex("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d", "T1.1_SHA1_RFC");
+
+    // T1.2 SteamID64 individual check
+    Check(LogParser::IsIndividualSteamId("76561198000000001") &&
+          !LogParser::IsIndividualSteamId("90300670606256149") &&
+          !LogParser::IsIndividualSteamId("85568392933435722") &&
+          !LogParser::IsIndividualSteamId("76561190000000001"),
+          "T1.2_SteamID64_Filter");
+
+    // T1.3 JSON roundtrip & corrupt quarantine / .bak recovery
+    wchar_t tmpRootW[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmpRootW);
+    std::string testDir = WideToUtf8(tmpRootW) + "cs2log_cpp_test_" + std::to_string(GetCurrentProcessId());
+    fs::remove_all(fs::path(Utf8ToWide(testDir)));
+    fs::create_directories(fs::path(Utf8ToWide(testDir)));
+
+    {
+        std::string stPath = testDir + "\\bak_state.json";
+        {
+            StatsStore s(stPath);
+            s.AddMilestone("2026-12-27 20:00:00", "换9800X3D", "硬件", "实测");
+            s.AddMilestone("2026-12-28 09:00:00", "第二条", "系统", "备份触发");
+        }
+        // Corrupt main state.json, verify .bak recovery
+        WriteFileStr(stPath, "{corrupt json!!!");
+        StatsStore s2(stPath);
+        auto ms = s2.ListMilestones();
+        Check(!ms.empty(), "T1.3_Corrupt_Bak_Recovery", "recovered=" + std::to_string(ms.size()));
+    }
+
+    // T1.4 Synthetic cross-year rollover + AnonGameServer filtering + console.log truncation archive preserve
+    {
+        std::string synthDir = testDir + "\\synth";
+        fs::create_directories(fs::path(Utf8ToWide(synthDir)));
+        std::string cpath = synthDir + "\\console.log";
+        std::string spath = synthDir + "\\state.json";
+
+        std::string m1 =
+            "12/30 23:00:00 [SteamNetSockets] AuthStatus (steamid:76561198000000001): OK (OK)\r\n"
+            "12/30 23:00:30 [SteamNetSockets] AuthStatus (steamid:90300670606256149): OK (OK)\r\n"
+            "12/30 23:01:00 [Client] Map: \"de_mirage\"\r\n"
+            "12/30 23:10:00 [VProf] Summary of 100000 frames and 300 1-second intervals.  (100 frames excluded from analysis.)\r\n"
+            "12/30 23:10:00 [VProf] FPS: Avg=450.0, P1=220.0\r\n";
+        WriteFileStr(cpath, m1);
+        SetFileLocalTime(cpath, 2027, 1, 2, 10, 0, 0);
+
+        StatsStore st(spath);
+        st.SyncLogDir(synthDir, false);
+        auto a1 = st.ListMatches("", "", "", false, std::nullopt, false, 100, 0);
+        bool crossOk = a1.size() == 1 && a1[0].ended_at == "2026-12-30 23:10:00" && a1[0].steam_id == "76561198000000001";
+        Check(crossOk, "T1.4_CrossYear_And_AnonFilter", a1.empty() ? "empty" : (a1[0].ended_at + " sid=" + a1[0].steam_id));
+
+        std::string m2 =
+            "01/02 15:00:00 [SteamNetSockets] AuthStatus (steamid:76561198000000002): OK (OK)\r\n"
+            "01/02 15:01:00 [Client] Map: \"de_dust2\"\r\n"
+            "01/02 15:12:00 [VProf] Summary of 120000 frames and 320 1-second intervals.  (120 frames excluded from analysis.)\r\n"
+            "01/02 15:12:00 [VProf] FPS: Avg=500.0, P1=250.0\r\n";
+        WriteFileStr(cpath, m2);
+        SetFileLocalTime(cpath, 2027, 1, 2, 15, 13, 0);
+        st.SyncLogDir(synthDir, false);
+
+        StatsStore stReload(spath);
+        auto a2 = stReload.ListMatches("", "", "", false, std::nullopt, false, 100, 0);
+        bool hasOld = false, hasNew = false;
+        for (const auto& r : a2) {
+            if (r.ended_at == "2026-12-30 23:10:00" && r.steam_id == "76561198000000001") hasOld = true;
+            if (r.ended_at == "2027-01-02 15:12:00" && r.steam_id == "76561198000000002") hasNew = true;
+        }
+        Check(a2.size() == 2 && hasOld && hasNew, "T1.4_ArchivePreserve", "count=" + std::to_string(a2.size()));
+    }
+
+    // T1.5 Hardware Reader & Change Detection
+    {
+        auto hw = SystemHardwareReader::ReadOnce();
+        bool hwOk = !hw.cpu_short.empty() && !hw.gpu_name.empty() && hw.ram_total_gb > 0 && !hw.os_full.empty() && hw.read_ms < 100.0;
+        Check(hwOk, "T1.5_HardwareReader", hw.cpu_short + " | " + hw.gpu_name + " | " + hw.ram_full + " | " + std::to_string(hw.read_ms) + "ms");
+
+        std::string hwState = testDir + "\\hw_state.json";
+        {
+            StatsStore s(hwState);
+            s.SetSetting("last_hw_fp", "{\"cpu\":\"Old CPU\",\"gpu\":\"Old GPU\",\"bios\":\"1.0\",\"ram\":\"16GB DDR4 3200\",\"os\":\"19045.1\"}");
+        }
+        AppCore core(hwState, true);
+        bool det = core.pending_hw_change.has_value();
+        auto added = core.AcceptHardwareChangeAsMilestone();
+        bool cleared = !core.pending_hw_change.has_value() && added.has_value() && added->hw_snapshot.has_value();
+        AppCore core2(hwState, true);
+        Check(det && cleared && !core2.pending_hw_change.has_value(), "T1.5_HwChange_And_Snapshot");
+    }
+
+    // T2: 1:1 Golden Parity Check against v1.3.2 C# state.json on all real local CS2 logs
+    {
+        auto disc = LogDiscover::DiscoverCsgoLogDir();
+        Check(!disc.path.empty() && disc.log_count > 0, "T2_DiscoverRealLogs", disc.source + " logs=" + std::to_string(disc.log_count));
+
+        std::string cppState = testDir + "\\real_cpp_state.json";
+        AppCore cppCore(cppState, false);
+        auto sync = cppCore.last_sync;
+        auto meta = cppCore.store.GetMeta();
+        std::printf("  C++ parsed %d files -> %d matches in %d ms (steam_ids=%zu)\n",
+                    sync.files_parsed, meta.total_matches, sync.elapsed_ms, meta.steam_ids.size());
+
+        Check(meta.steam_ids.size() <= 1, "T2_NoGhostSteamIds", "steam_ids=" + std::to_string(meta.steam_ids.size()));
+
+        // Cross-check against v1.3.2 real %LOCALAPPDATA%\CS2Log\state.json (read-only!)
+        wchar_t ladW[MAX_PATH] = {};
+        GetEnvironmentVariableW(L"LOCALAPPDATA", ladW, MAX_PATH);
+        std::string v1StatePath = WideToUtf8(ladW) + "\\CS2Log\\state.json";
+        if (GetFileAttributesW(Utf8ToWide(v1StatePath).c_str()) != INVALID_FILE_ATTRIBUTES) {
+            // Load v1.3.2 state via StatsStore into memory (read-only copy to temp first so we NEVER touch user's state!)
+            std::string v1Copy = testDir + "\\v1_copy_state.json";
+            CopyFileW(Utf8ToWide(v1StatePath).c_str(), Utf8ToWide(v1Copy).c_str(), FALSE);
+            StatsStore v1Store(v1Copy);
+
+            auto v1Matches = v1Store.ListMatches("", "", "", false, std::nullopt, false, 10000, 0);
+            auto v2Matches = cppCore.store.ListMatches("", "", "", false, std::nullopt, false, 10000, 0);
+
+            std::unordered_map<std::string, MatchRecord> v2Map;
+            for (const auto& m : v2Matches) v2Map[m.match_uid] = m;
+
+            int missing = 0, fieldDiff = 0;
+            for (const auto& m1 : v1Matches) {
+                auto it = v2Map.find(m1.match_uid);
+                if (it == v2Map.end()) {
+                    missing++;
+                    if (missing <= 5) std::printf("  MISSING uid=%s ended=%s map=%s file=%s\n", m1.match_uid.c_str(), m1.ended_at.c_str(), m1.map_name.c_str(), m1.filename.c_str());
+                    continue;
+                }
+                const auto& m2 = it->second;
+                bool diff = false;
+                if (m1.map_name != m2.map_name) diff = true;
+                if (m1.mode_tag != m2.mode_tag) diff = true;
+                if (m1.valid_sec != m2.valid_sec) diff = true;
+                if (m1.health_status != m2.health_status) diff = true;
+                if (std::fabs(m1.avg_fps - m2.avg_fps) > 0.05) diff = true;
+                if (std::fabs(m1.p1_fps - m2.p1_fps) > 0.05) diff = true;
+                if (m1.p01_fps_est.has_value() != m2.p01_fps_est.has_value() ||
+                    (m1.p01_fps_est && std::fabs(*m1.p01_fps_est - *m2.p01_fps_est) > 0.15)) diff = true;
+                if (m1.present_1s50_ms.has_value() != m2.present_1s50_ms.has_value() ||
+                    (m1.present_1s50_ms && std::fabs(*m1.present_1s50_ms - *m2.present_1s50_ms) > 0.02)) diff = true;
+                if (m1.ping_p50 != m2.ping_p50) diff = true;
+                if (diff) {
+                    fieldDiff++;
+                    if (fieldDiff <= 5) {
+                        std::printf("  DIFF uid=%s map(%s/%s) mode(%s/%s) health(%s/%s) p01(%.1f/%.1f) pres(%.2f/%.2f)\n",
+                                    m1.match_uid.c_str(), m1.map_name.c_str(), m2.map_name.c_str(),
+                                    m1.mode_tag.c_str(), m2.mode_tag.c_str(),
+                                    m1.health_status.c_str(), m2.health_status.c_str(),
+                                    m1.p01_fps_est.value_or(-1), m2.p01_fps_est.value_or(-1),
+                                    m1.present_1s50_ms.value_or(-1), m2.present_1s50_ms.value_or(-1));
+                    }
+                }
+            }
+            Check(missing == 0 && fieldDiff == 0 && v1Matches.size() == v2Matches.size(),
+                  "T2_GoldenParity_v132_vs_v2Cpp",
+                  "v1=" + std::to_string(v1Matches.size()) + " v2=" + std::to_string(v2Matches.size()) +
+                  " missing=" + std::to_string(missing) + " diff=" + std::to_string(fieldDiff));
+
+            // T1.6 FilterFacets parity
+            auto f = cppCore.store.GetFilterFacets("", "", "match_online", true, 30, false);
+            bool hasAllDays = false, noZeroMap = true;
+            for (const auto& d : f.days) if (d.value.empty()) hasAllDays = true;
+            for (const auto& mp : f.maps) if (mp.count <= 0) noZeroMap = false;
+            Check(hasAllDays && noZeroMap && f.maps.size() == 2 && f.total_count == 9,
+                  "T1.6_FilterFacets_Parity",
+                  "long30_maps=" + std::to_string(f.maps.size()) + " total=" + std::to_string(f.total_count));
+        }
+    }
+
+    fs::remove_all(fs::path(Utf8ToWide(testDir)));
+    std::printf("\nSUMMARY: %s (fails=%d)\n", g_fails == 0 ? "ALL PASS" : "FAILED", g_fails);
+    return g_fails == 0 ? 0 : 1;
+}
