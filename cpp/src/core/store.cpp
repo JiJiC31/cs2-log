@@ -285,14 +285,7 @@ MatchRecord JsonToMatch(const JsonValue& o) {
     if (const JsonValue* an = o.Get("anomalies"); an && an->IsArr()) {
         for (const auto& x : an->arr) if (x.IsStr()) m.anomalies.push_back(x.sval);
     }
-    if (const JsonValue* nh = o.Get("net_hist"); nh && nh->IsObj()) {
-        for (const auto& kv : nh->obj) {
-            if (!kv.second.IsObj()) continue;
-            std::unordered_map<std::string, double> hm;
-            for (const auto& bk : kv.second.obj) if (bk.second.IsNum()) hm[bk.first] = bk.second.AsDouble();
-            m.net_hist[kv.first] = std::move(hm);
-        }
-    }
+    // net_hist is unused by UI/analysis; skip deserializing thousands of nested hash maps into RAM
     m.gpu_name = GetStr(o, "gpu_name");
     m.driver_ver = GetStr(o, "driver_ver");
     m.swapchain_mode = GetStr(o, "swapchain_mode");
@@ -619,15 +612,19 @@ void StatsStore::Load() {
 
     if (FileExists(statePath_)) {
         bool ioLock = false;
-        std::string txt;
         bool ok = false;
-        if (ReadAllTextUtf8(statePath_, txt, ioLock)) {
-            JsonValue v;
-            if (ParseJson(txt, v) && JsonToState(v, state_)) ok = true;
-            else QuarantineCorruptFile(statePath_);
-        } else if (ioLock) {
-            stateReadLocked_ = true;
-            lastSaveError_ = "state.json 读取时被占用";
+        {
+            std::string txt;
+            if (ReadAllTextUtf8(statePath_, txt, ioLock)) {
+                JsonValue v;
+                bool parsed = ParseJson(txt, v);
+                txt.clear(); txt.shrink_to_fit();
+                if (parsed && JsonToState(v, state_)) ok = true;
+                else QuarantineCorruptFile(statePath_);
+            } else if (ioLock) {
+                stateReadLocked_ = true;
+                lastSaveError_ = "state.json 读取时被占用";
+            }
         }
         if (!ok && !ioLock) {
             std::string bak = statePath_ + ".bak";
@@ -635,8 +632,10 @@ void StatsStore::Load() {
                 bool bakLock = false;
                 std::string bakTxt;
                 JsonValue bv;
-                if (ReadAllTextUtf8(bak, bakTxt, bakLock) && ParseJson(bakTxt, bv) && JsonToState(bv, state_)) {
-                    ok = true;
+                if (ReadAllTextUtf8(bak, bakTxt, bakLock)) {
+                    bool bp = ParseJson(bakTxt, bv);
+                    bakTxt.clear(); bakTxt.shrink_to_fit();
+                    if (bp && JsonToState(bv, state_)) ok = true;
                 }
             }
             if (!ok) state_ = PersistedState();

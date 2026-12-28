@@ -346,21 +346,21 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
     });
     y += 34.0f;
 
-    // Columns
-    float fixedSum = 122 + 96 + 92 + 92 + 96 + 134;
-    float remW = std::max(240.0f, cw - fixedSum - 20.0f);
-    float colW[8] = { 122, remW * 0.44f, 96, 92, 92, 96, 134, remW * 0.56f };
-    float colX[8];
+    // Columns (9 columns: Time, Map, Mode/Source, Duration, Avg, 1% Low, 0.1% Low, Ping/Loss, Status)
+    float fixedSum = 112 + 84 + 86 + 82 + 82 + 86 + 124;
+    float remW = std::max(220.0f, cw - fixedSum - 20.0f);
+    float colW[9] = { 112, remW * 0.44f, 84, 86, 82, 82, 86, 124, remW * 0.56f };
+    float colX[9];
     colX[0] = x0 + 10.0f;
-    for (int i = 1; i < 8; i++) colX[i] = colX[i - 1] + colW[i - 1];
+    for (int i = 1; i < 9; i++) colX[i] = colX[i - 1] + colW[i - 1];
 
-    const char* hdr[8] = { "时间", "地图", "时长", "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包", "状态" };
-    TextAlign alg[8] = { TextAlign::Left, TextAlign::Left, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Left };
-    for (int i = 0; i < 8; i++) {
-        float lx = colX[i] + (i == 7 ? 26.0f : 0.0f);
+    const char* hdr[9] = { "时间", "地图", "类型", "时长", "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包", "状态" };
+    TextAlign alg[9] = { TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Left };
+    for (int i = 0; i < 9; i++) {
+        float lx = colX[i] + (i == 8 ? 24.0f : 0.0f);
         D2D1_RECT_F hr = D2D1::RectF(lx, y, colX[i] + colW[i], y + 28.0f);
         gfx.DrawTextStr(hdr[i], hr, 12.5f, 400, p.text_muted, alg[i]);
-        if (i == 5) RegisterHit(hr, "rec_p01_tip", nullptr, kLowFpsTip);
+        if (i == 6) RegisterHit(hr, "rec_p01_tip", nullptr, kLowFpsTip);
     }
     y += 30.0f;
     gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
@@ -377,9 +377,10 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
         auto st = MatchPresentation::GetShortStatus(rm);
         D2D1_COLOR_F stCol = st.level == "bad" ? p.bad : (st.level == "warn" ? p.warn : (isSel ? p.text_sec : p.text_muted));
         std::string netStr = rm.ping_p50 ? (std::to_string(*rm.ping_p50) + "ms / " + MatchPresentation::FmtNum(std::max(rm.dl_drop_pct.value_or(0.0), rm.ul_drop_pct.value_or(0.0)), 1) + "%") : "-";
-        std::string vals[8] = {
+        std::string vals[9] = {
             MatchPresentation::FmtShortTime(rm.ended_at),
             MatchPresentation::MapZh(rm.map_name),
+            MatchPresentation::FormatModeWithSource(rm),
             MatchPresentation::FmtDur(rm.valid_sec),
             MatchPresentation::FmtNum(rm.avg_fps, 0),
             MatchPresentation::FmtNum(rm.p1_fps, 0),
@@ -387,9 +388,10 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
             netStr,
             st.text
         };
-        for (int c = 0; c < 8; c++) {
-            float lx = colX[c] + (c == 7 ? 26.0f : 0.0f);
-            gfx.DrawTextStr(vals[c], D2D1::RectF(lx, y, colX[c] + colW[c], y + 36.0f), 13.0f, 400, c == 7 ? stCol : p.text, alg[c]);
+        for (int c = 0; c < 9; c++) {
+            float lx = colX[c] + (c == 8 ? 24.0f : 0.0f);
+            D2D1_COLOR_F col = (c == 8) ? stCol : (c == 2 ? p.text_sec : p.text);
+            gfx.DrawTextStr(vals[c], D2D1::RectF(lx, y, colX[c] + colW[c], y + 36.0f), 13.0f, 400, col, alg[c]);
         }
         int mid = rm.id;
         RegisterHit(rr, rid, [this, mid]() { LoadReportData(mid); Invalidate(); });
@@ -787,8 +789,10 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         gfx.DrawTextStr("当前日志目录（" + MatchPresentation::SourceLabel(core_.log_source) + "）：",
                         D2D1::RectF(mx + 24, y, mx + mw - 24, y + 20), 13.0f, 400, p.text_sec);
         y += 24.0f;
-        gfx.FillRoundRect(D2D1::RectF(mx + 20, my + 340, mx + mw - 104, my + 374), 5.0f, p.surface);
-        gfx.StrokeRoundRect(D2D1::RectF(mx + 20, my + 340, mx + mw - 104, my + 374), 5.0f, p.border_strong);
+        D2D1_RECT_F rPathBox = D2D1::RectF(mx + 20, my + 340, mx + mw - 104, my + 374);
+        gfx.FillRoundRect(rPathBox, 5.0f, p.surface);
+        gfx.StrokeRoundRect(rPathBox, 5.0f, p.border_strong);
+        RegisterHit(rPathBox, "editbox_path", [this]() { if (hEditPath_) SetFocus(hEditPath_); }, "", true);
         if (!IsWindowVisible(hwnd_)) {
             std::string pathPreview = GetEditTextUtf8(hEditPath_);
             if (pathPreview.empty()) pathPreview = core_.log_dir;
@@ -856,8 +860,10 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         DrawButton(gfx, p, D2D1::RectF(mx + mw - 54, my + 18, mx + mw - 20, my + 46), "ms_close", "×", false, [this]() { CloseModal(); }, "", true);
 
         gfx.DrawTextStr("变更名称（例如：换 9800X3D、卸载游戏加加）", D2D1::RectF(mx + 24, my + 60, mx + mw - 24, my + 80), 12.5f, 400, p.text_sec);
-        gfx.FillRoundRect(D2D1::RectF(mx + 24, my + 84, mx + mw - 24, my + 118), 5.0f, p.surface);
-        gfx.StrokeRoundRect(D2D1::RectF(mx + 24, my + 84, mx + mw - 24, my + 118), 5.0f, p.border_strong);
+        D2D1_RECT_F rTitleBox = D2D1::RectF(mx + 24, my + 84, mx + mw - 24, my + 118);
+        gfx.FillRoundRect(rTitleBox, 5.0f, p.surface);
+        gfx.StrokeRoundRect(rTitleBox, 5.0f, p.border_strong);
+        RegisterHit(rTitleBox, "editbox_title", [this]() { if (hEditMsTitle_) SetFocus(hEditMsTitle_); }, "", true);
 
         // Category pills
         std::vector<SelectOption> cats = { {"硬件","硬件"},{"系统","系统"},{"驱动","驱动"},{"软件","软件"},{"设置","设置"} };
@@ -876,14 +882,18 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         float yNoteLbl = msUseNow_ ? (my + 206.0f) : (my + 272.0f);
         if (!msUseNow_) {
             gfx.DrawTextStr("时间（格式 YYYY-MM-DD HH:MM）", D2D1::RectF(mx + 24, my + 206, mx + mw - 24, my + 224), 12.0f, 400, p.text_sec);
-            gfx.FillRoundRect(D2D1::RectF(mx + 24, my + 226, mx + mw - 24, my + 260), 5.0f, p.surface);
-            gfx.StrokeRoundRect(D2D1::RectF(mx + 24, my + 226, mx + mw - 24, my + 260), 5.0f, p.border_strong);
+            D2D1_RECT_F rTimeBox = D2D1::RectF(mx + 24, my + 226, mx + mw - 24, my + 260);
+            gfx.FillRoundRect(rTimeBox, 5.0f, p.surface);
+            gfx.StrokeRoundRect(rTimeBox, 5.0f, p.border_strong);
+            RegisterHit(rTimeBox, "editbox_time", [this]() { if (hEditMsTime_) SetFocus(hEditMsTime_); }, "", true);
         }
 
         gfx.DrawTextStr("备注（选填）", D2D1::RectF(mx + 24, yNoteLbl, mx + mw - 24, yNoteLbl + 18), 12.5f, 400, p.text_sec);
         float yNoteBox = yNoteLbl + 20.0f;
-        gfx.FillRoundRect(D2D1::RectF(mx + 24, yNoteBox, mx + mw - 24, yNoteBox + 34), 5.0f, p.surface);
-        gfx.StrokeRoundRect(D2D1::RectF(mx + 24, yNoteBox, mx + mw - 24, yNoteBox + 34), 5.0f, p.border_strong);
+        D2D1_RECT_F rNoteBox = D2D1::RectF(mx + 24, yNoteBox, mx + mw - 24, yNoteBox + 34);
+        gfx.FillRoundRect(rNoteBox, 5.0f, p.surface);
+        gfx.StrokeRoundRect(rNoteBox, 5.0f, p.border_strong);
+        RegisterHit(rNoteBox, "editbox_note", [this]() { if (hEditMsNote_) SetFocus(hEditMsNote_); }, "", true);
 
         if (!modalError_.empty()) {
             gfx.DrawTextStr(modalError_, D2D1::RectF(mx + 24, my + mh - 74, mx + mw - 24, my + mh - 54), 12.5f, 400, p.bad);

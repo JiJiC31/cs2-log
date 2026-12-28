@@ -175,8 +175,9 @@ private:
     std::vector<HitZone> hits_;
     std::string hoverId_;
     std::string hoverTip_;
-    bool isHandCursor_ = false;
+    int cursorKind_ = 0; // 0=arrow, 1=hand, 2=ibeam
     bool trackingLeave_ = false;
+    bool trendsLoaded_ = false;
     bool matchesLoaded_ = false;
     bool inNativeDialog_ = false;
     float mouseX_ = 0.0f, mouseY_ = 0.0f;

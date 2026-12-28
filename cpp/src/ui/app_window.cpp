@@ -131,6 +131,15 @@ void AppWindow::SwitchTab(const std::string& tab) {
     activeTab_ = tab;
     scrollY_ = 0.0f;
     dropdown_.reset();
+    if (tab == "trends") {
+        if (!trendsLoaded_) LoadTrendsData();
+    } else if (trendsLoaded_) {
+        trendMatches_.clear(); trendMatches_.shrink_to_fit();
+        serverStats_.clear(); serverStats_.shrink_to_fit();
+        milestones_.clear(); milestones_.shrink_to_fit();
+        trendChart_.SetData({}, {});
+        trendsLoaded_ = false;
+    }
     if (tab == "matches") {
         if (!matchesLoaded_) LoadMatchesData();
     } else if (matchesLoaded_) {
@@ -313,7 +322,14 @@ void AppWindow::ReloadAllData(bool preserveSelection) {
     SyncTrendFilters("none");
     SyncMatchFilters("none");
     LoadReportData(keepId);
-    LoadTrendsData();
+    if (activeTab_ == "trends") LoadTrendsData();
+    else {
+        trendMatches_.clear(); trendMatches_.shrink_to_fit();
+        serverStats_.clear(); serverStats_.shrink_to_fit();
+        milestones_.clear(); milestones_.shrink_to_fit();
+        trendChart_.SetData({}, {});
+        trendsLoaded_ = false;
+    }
     if (activeTab_ == "matches") LoadMatchesData();
     else { allMatches_.clear(); allMatches_.shrink_to_fit(); matchesLoaded_ = false; }
 }
@@ -428,6 +444,7 @@ void AppWindow::LoadTrendsData() {
     milestones_ = core_.store.ListMilestones();
     serverStats_ = core_.store.GetServerStats(steamId_, days);
     trendChart_.SetData(trendMatches_, milestones_);
+    trendsLoaded_ = true;
     if (!milestones_.empty()) {
         bool exists = false;
         for (const auto& m : milestones_) if (m.id == abMilestoneId_) { exists = true; break; }
@@ -1070,8 +1087,10 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         Invalidate();
         return 0;
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT) {
-            SetCursor(LoadCursorW(nullptr, isHandCursor_ ? IDC_HAND : IDC_ARROW));
+        // Only handle cursor for our own main HWND; let child EDIT controls natively show IDC_IBEAM!
+        if (reinterpret_cast<HWND>(wp) == hwnd_ && LOWORD(lp) == HTCLIENT) {
+            LPCWSTR cur = cursorKind_ == 2 ? IDC_IBEAM : (cursorKind_ == 1 ? IDC_HAND : IDC_ARROW);
+            SetCursor(LoadCursorW(nullptr, cur));
             return TRUE;
         }
         break;
@@ -1176,12 +1195,18 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
                 break;
             }
         }
-        bool wantHand = clickable ||
-                        (modal_ == ModalType::None && !dropdown_ && activeTab_ == "trends" && trendChart_.HasHover()) ||
-                        (modal_ == ModalType::None && !dropdown_ && PtInRectF(mainScrollTrack_, x, y));
-        if (wantHand != isHandCursor_) {
-            isHandCursor_ = wantHand;
-            SetCursor(LoadCursorW(nullptr, isHandCursor_ ? IDC_HAND : IDC_ARROW));
+        int wantCur = 0;
+        if (newHover.rfind("editbox_", 0) == 0) {
+            wantCur = 2; // IDC_IBEAM over outer padding of modal text boxes
+        } else if (clickable ||
+                   (modal_ == ModalType::None && !dropdown_ && activeTab_ == "trends" && trendChart_.HasHover()) ||
+                   (modal_ == ModalType::None && !dropdown_ && PtInRectF(mainScrollTrack_, x, y))) {
+            wantCur = 1; // IDC_HAND
+        }
+        if (wantCur != cursorKind_) {
+            cursorKind_ = wantCur;
+            LPCWSTR cur = cursorKind_ == 2 ? IDC_IBEAM : (cursorKind_ == 1 ? IDC_HAND : IDC_ARROW);
+            SetCursor(LoadCursorW(nullptr, cur));
         }
         if (newHover != hoverId_ || newTip != hoverTip_) {
             hoverId_ = newHover;
@@ -1193,7 +1218,7 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSELEAVE:
         trackingLeave_ = false;
-        isHandCursor_ = false;
+        cursorKind_ = 0;
         if (!hoverId_.empty() || !hoverTip_.empty() || trendChart_.OnMouseLeave()) {
             hoverId_.clear();
             hoverTip_.clear();

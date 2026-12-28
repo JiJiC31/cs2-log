@@ -163,7 +163,7 @@ struct Parser {
                     p++;
                     JsonValue val;
                     if (!ParseValue(val)) { ok = false; break; }
-                    out.obj[std::move(key)] = std::move(val);
+                    out.obj.emplace_fast(std::move(key), std::move(val));
                     SkipWs();
                     if (p < end && *p == ',') { p++; continue; }
                     if (p < end && *p == '}') { p++; break; }

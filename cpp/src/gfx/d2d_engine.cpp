@@ -262,15 +262,16 @@ bool D2DEngine::SaveLastBufferToPng(const std::string& outPath) {
 }
 
 inline void D2DEngine::BlendPixel(uint8_t* px, uint8_t sr, uint8_t sg, uint8_t sb, float a) const {
-    if (a <= 0.002f) return;
-    if (a >= 0.998f) {
+    int ia = (int)(a * 256.0f + 0.5f);
+    if (ia <= 0) return;
+    if (ia >= 256) {
         px[0] = sb; px[1] = sg; px[2] = sr; px[3] = 255;
         return;
     }
-    float inv = 1.0f - a;
-    px[0] = (uint8_t)(sb * a + px[0] * inv + 0.5f);
-    px[1] = (uint8_t)(sg * a + px[1] * inv + 0.5f);
-    px[2] = (uint8_t)(sr * a + px[2] * inv + 0.5f);
+    int inv = 256 - ia;
+    px[0] = (uint8_t)((sb * ia + px[0] * inv + 128) >> 8);
+    px[1] = (uint8_t)((sg * ia + px[1] * inv + 128) >> 8);
+    px[2] = (uint8_t)((sr * ia + px[2] * inv + 128) >> 8);
     px[3] = 255;
 }
 
@@ -372,8 +373,9 @@ void D2DEngine::FillRoundRect(D2D1_RECT_F r, float rad, D2D1_COLOR_F col) {
             }
             float px = (float)x + 0.5f;
             float qx = std::fabs(px - cx) - hx;
-            float dx = std::max(qx, 0.0f), dy = std::max(qy, 0.0f);
-            float dist = std::sqrt(dx * dx + dy * dy) + std::min(std::max(qx, qy), 0.0f) - pr;
+            float dist;
+            if (qx > 0.0f && qy > 0.0f) dist = std::sqrt(qx * qx + qy * qy) - pr;
+            else dist = std::max(qx, qy) - pr;
             float cov = std::clamp(0.5f - dist, 0.0f, 1.0f);
             if (cov > 0.002f) BlendPixel(row + x * 4, sr, sg, sb, col.a * cov);
             x++;
@@ -420,8 +422,9 @@ void D2DEngine::StrokeRoundRect(D2D1_RECT_F r, float rad, D2D1_COLOR_F col, floa
             if (canSkipMid && x == skipX0) { x = skipX1; continue; }
             float px = (float)x + 0.5f;
             float qx = std::fabs(px - cx) - hx;
-            float dx = std::max(qx, 0.0f), dy = std::max(qy, 0.0f);
-            float dist = std::sqrt(dx * dx + dy * dy) + std::min(std::max(qx, qy), 0.0f) - pr;
+            float dist;
+            if (qx > 0.0f && qy > 0.0f) dist = std::sqrt(qx * qx + qy * qy) - pr;
+            else dist = std::max(qx, qy) - pr;
             float ringD = std::fabs(dist) - halfW;
             float cov = std::clamp(0.5f - ringD, 0.0f, 1.0f);
             if (cov > 0.002f) BlendPixel(row + x * 4, sr, sg, sb, col.a * cov);
@@ -595,10 +598,15 @@ void D2DEngine::DrawTextStr(const std::string& utf8, D2D1_RECT_F r, float px, in
     if (FAILED(dw_->CreateTextLayout(w.c_str(), (UINT32)w.size(), fmt, rw, rh, &lay)) || !lay) return;
 
     IDWriteRenderingParams* params = (grayscale && paramsGray_) ? paramsGray_ : paramsCT_;
-    PushClip(r);
+    int savedDc = SaveDC(memDc_);
+    IntersectClipRect(memDc_,
+        std::max(curClip_.l, (int)std::floor(r.left * s)),
+        std::max(curClip_.t, (int)std::floor(r.top * s)),
+        std::min(curClip_.r, (int)std::ceil(r.right * s)),
+        std::min(curClip_.b, (int)std::ceil(r.bottom * s)));
     BitmapTextRenderer renderer(bmpRt_, params, ColorToRef(col));
     lay->Draw(nullptr, &renderer, r.left, r.top);
-    PopClip();
+    RestoreDC(memDc_, savedDc);
     lay->Release();
 }
 

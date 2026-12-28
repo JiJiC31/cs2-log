@@ -357,7 +357,8 @@ void DiscoverViaRegistry(std::vector<std::string>& candidates, std::string& prim
 std::vector<std::string> DiscoverViaAppData() {
     std::vector<std::string> cands;
     wchar_t appDataW[MAX_PATH] = {};
-    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appDataW))) return cands;
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", appDataW, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return cands;
     std::string appData = WideToUtf8(appDataW);
     std::string roots[2] = { JoinPath(appData, "perfectworldarena"), JoinPath(appData, "Wmpvp") };
     const char* needle = "counter-strike global offensive";
