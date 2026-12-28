@@ -205,10 +205,14 @@ void AppWindow::RunStressStep(int iter) {
 }
 
 void AppWindow::ShowToast(const std::string& msg) {
+    D2D1_RECT_F oldRect = toastRect_;
     toastMsg_ = msg;
     toastUntilMs_ = GetTickCount64() + 2600;
+    float tw = gfx_.MeasureTextWidth(toastMsg_, 13.0f, 400) + 32.0f;
+    toastRect_ = D2D1::RectF((winW_ - tw) * 0.5f, winH_ - 56.0f, (winW_ + tw) * 0.5f, winH_ - 20.0f);
     if (hwnd_) SetTimer(hwnd_, TIMER_TOAST, 2700, nullptr);
-    Invalidate();
+    InvalidateDipRect(oldRect);
+    InvalidateDipRect(toastRect_);
 }
 
 void AppWindow::CopyToClipboard(const std::string& utf8) {
@@ -864,6 +868,7 @@ void AppWindow::RenderTooltip(D2DEngine& gfx, const Palette& p, float W, float H
             float top = std::max(kTopBarH + 12.0f, trendChart_.HoveredAnchorY() - 24.0f);
             if (top + th > H - 12.0f) top = H - 12.0f - th;
             D2D1_RECT_F tr = D2D1::RectF(std::max(12.0f, left), top, std::max(12.0f, left) + tw, top + th);
+            chartTipRect_ = tr;
             gfx.FillRoundRect(tr, 6.0f, p.tooltip_bg);
             gfx.StrokeRoundRect(tr, 6.0f, p.border_strong);
 
@@ -1170,8 +1175,10 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == TIMER_TOAST) {
             KillTimer(hwnd_, TIMER_TOAST);
+            D2D1_RECT_F oldRect = toastRect_;
             toastMsg_.clear();
-            Invalidate();
+            toastRect_ = {};
+            InvalidateDipRect(oldRect);
         } else if (wp == TIMER_INIT_SYNC) {
             KillTimer(hwnd_, TIMER_INIT_SYNC);
             StartBackgroundSync(false, false);
@@ -1224,9 +1231,9 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
-        bool needRedraw = false;
+        bool chartChanged = false;
         if (modal_ == ModalType::None && !dropdown_ && activeTab_ == "trends") {
-            if (trendChart_.OnMouseMove(x, y)) needRedraw = true;
+            if (trendChart_.OnMouseMove(x, y)) chartChanged = true;
         }
 
         std::string newHover, newTip;
@@ -1258,34 +1265,49 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         }
         bool tipChanged = (newTip != hoverTip_);
         bool hovChanged = (newHover != hoverId_);
-        if (needRedraw || tipChanged) {
+        if (tipChanged) {
             hoverId_ = newHover;
             hoverRect_ = newRect;
             hoverTip_ = newTip;
             Invalidate();
-        } else if (hovChanged) {
-            // Dirty-rect partial repaint: only repaint the old & new hovered widget (15-25x less CPU!)
-            D2D1_RECT_F oldRect = hoverRect_;
-            hoverId_ = newHover;
-            hoverRect_ = newRect;
-            InvalidateDipRect(oldRect);
-            InvalidateDipRect(newRect);
+        } else {
+            if (chartChanged) {
+                InvalidateDipRect(trendChart_.LastBounds());
+                InvalidateDipRect(chartTipRect_);
+                if (!trendChart_.HasHover()) chartTipRect_ = {};
+            }
+            if (hovChanged) {
+                D2D1_RECT_F oldRect = hoverRect_;
+                hoverId_ = newHover;
+                hoverRect_ = newRect;
+                InvalidateDipRect(oldRect);
+                InvalidateDipRect(newRect);
+            }
         }
         return 0;
     }
     case WM_MOUSELEAVE:
         trackingLeave_ = false;
         cursorKind_ = 0;
-        if (!hoverTip_.empty() || trendChart_.OnMouseLeave()) {
+        if (!hoverTip_.empty()) {
             hoverId_.clear();
             hoverRect_ = {};
             hoverTip_.clear();
+            trendChart_.OnMouseLeave();
+            chartTipRect_ = {};
             Invalidate();
-        } else if (!hoverId_.empty()) {
-            D2D1_RECT_F oldRect = hoverRect_;
-            hoverId_.clear();
-            hoverRect_ = {};
-            InvalidateDipRect(oldRect);
+        } else {
+            if (trendChart_.OnMouseLeave()) {
+                InvalidateDipRect(trendChart_.LastBounds());
+                InvalidateDipRect(chartTipRect_);
+                chartTipRect_ = {};
+            }
+            if (!hoverId_.empty()) {
+                D2D1_RECT_F oldRect = hoverRect_;
+                hoverId_.clear();
+                hoverRect_ = {};
+                InvalidateDipRect(oldRect);
+            }
         }
         return 0;
     case WM_LBUTTONDOWN: {

@@ -29,6 +29,7 @@ public:
     const MatchRecord* HoveredMatch() const { return HasHover() ? &items_[(size_t)hoveredIdx_] : nullptr; }
     float HoveredAnchorX() const { return hoverAnchorX_; }
     float HoveredAnchorY() const { return hoverAnchorY_; }
+    D2D1_RECT_F LastBounds() const { return lastBounds_; }
     bool IsOverChart(float x, float y) const;
 
 private:

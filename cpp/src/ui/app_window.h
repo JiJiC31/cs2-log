@@ -186,6 +186,8 @@ private:
     float mouseX_ = 0.0f, mouseY_ = 0.0f;
     std::optional<OpenDropdown> dropdown_;
     std::string toastMsg_;
+    D2D1_RECT_F toastRect_{};
+    D2D1_RECT_F chartTipRect_{};
     ULONGLONG toastUntilMs_ = 0;
 
     // Modal state
