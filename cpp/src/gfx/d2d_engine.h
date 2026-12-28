@@ -23,8 +23,8 @@ public:
     const std::wstring& PrimaryFontName() const { return primaryFont_; }
 
     // Pure CPU SDF + DirectWrite BitmapRenderTarget lifecycle (zero WARP / zero d2d1 / <10MB)
-    bool BeginFrame(int physW, int physH);
-    void EndFrameAndBlit(HDC paintDc);
+    bool BeginFrame(int physW, int physH, const RECT* dirtyRc = nullptr);
+    void EndFrameAndBlit(HDC paintDc, const RECT* dirtyRc = nullptr);
     void ReleaseSurface();
     bool SaveLastBufferToPng(const std::string& outPath);
 

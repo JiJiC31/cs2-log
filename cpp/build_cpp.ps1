@@ -64,7 +64,7 @@ if ($cl) {
         "/link", "/SUBSYSTEM:WINDOWS", "/LTCG", "/OPT:REF", "/OPT:ICF",
         "dwrite.lib", "windowscodecs.lib", "dwmapi.lib",
         "psapi.lib", "user32.lib", "gdi32.lib",
-        "advapi32.lib", "ole32.lib"
+        "advapi32.lib", "ole32.lib", "uuid.lib"
     )
     & cl.exe @args
     if ($LASTEXITCODE -ne 0) { throw "cl.exe failed" }
@@ -84,7 +84,7 @@ if ($cl) {
         $resObjO, "-o", $OutExe,
         "-ldwrite", "-lwindowscodecs", "-ldwmapi",
         "-lpsapi", "-luser32", "-lgdi32",
-        "-ladvapi32", "-lole32"
+        "-ladvapi32", "-lole32", "-luuid"
     )
     & $clang @args
     if ($LASTEXITCODE -ne 0) { throw "clang++ failed" }

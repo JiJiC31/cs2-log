@@ -235,16 +235,35 @@ void D2DEngine::ApplyGdiClip() {
     }
 }
 
-bool D2DEngine::BeginFrame(int physW, int physH) {
+bool D2DEngine::BeginFrame(int physW, int physH, const RECT* dirtyRc) {
+    bool resized = !(bmpRt_ && bufW_ == std::max(1, physW) && bufH_ == std::max(1, physH) && dibBits_);
     if (!gdiInterop_ || !EnsureSoftwareSurface(physW, physH)) return false;
     clipStack_.clear();
-    curClip_ = { 0, 0, bufW_, bufH_ };
+    if (dirtyRc && !resized) {
+        int l = std::clamp((int)dirtyRc->left, 0, bufW_);
+        int t = std::clamp((int)dirtyRc->top, 0, bufH_);
+        int r = std::clamp((int)dirtyRc->right, l, bufW_);
+        int b = std::clamp((int)dirtyRc->bottom, t, bufH_);
+        curClip_ = (r > l && b > t) ? ClipRectI{ l, t, r, b } : ClipRectI{ 0, 0, bufW_, bufH_ };
+    } else {
+        curClip_ = { 0, 0, bufW_, bufH_ };
+    }
     ApplyGdiClip();
     return true;
 }
 
-void D2DEngine::EndFrameAndBlit(HDC paintDc) {
+void D2DEngine::EndFrameAndBlit(HDC paintDc, const RECT* dirtyRc) {
     if (paintDc && memDc_ && bufW_ > 0 && bufH_ > 0) {
+        if (dirtyRc) {
+            int l = std::clamp((int)dirtyRc->left, 0, bufW_);
+            int t = std::clamp((int)dirtyRc->top, 0, bufH_);
+            int r = std::clamp((int)dirtyRc->right, l, bufW_);
+            int b = std::clamp((int)dirtyRc->bottom, t, bufH_);
+            if (r > l && b > t) {
+                BitBlt(paintDc, l, t, r - l, b - t, memDc_, l, t, SRCCOPY);
+                return;
+            }
+        }
         BitBlt(paintDc, 0, 0, bufW_, bufH_, memDc_, 0, 0, SRCCOPY);
     }
 }
@@ -277,11 +296,16 @@ inline void D2DEngine::BlendPixel(uint8_t* px, uint8_t sr, uint8_t sg, uint8_t s
 
 void D2DEngine::Clear(D2D1_COLOR_F col) {
     if (!dibBits_) return;
+    int x0 = std::clamp(curClip_.l, 0, bufW_);
+    int y0 = std::clamp(curClip_.t, 0, bufH_);
+    int x1 = std::clamp(curClip_.r, x0, bufW_);
+    int y1 = std::clamp(curClip_.b, y0, bufH_);
+    if (x0 >= x1 || y0 >= y1) return;
     uint8_t sr = ColByte(col.r), sg = ColByte(col.g), sb = ColByte(col.b);
     uint32_t bgra = (uint32_t)sb | ((uint32_t)sg << 8) | ((uint32_t)sr << 16) | 0xFF000000u;
-    for (int y = 0; y < bufH_; y++) {
+    for (int y = y0; y < y1; y++) {
         uint32_t* row = reinterpret_cast<uint32_t*>(RowPtr(y));
-        std::fill_n(row, bufW_, bgra);
+        std::fill_n(row + x0, x1 - x0, bgra);
     }
 }
 
@@ -586,9 +610,10 @@ void D2DEngine::DrawTextStr(const std::string& utf8, D2D1_RECT_F r, float px, in
     float rw = r.right - r.left, rh = r.bottom - r.top;
     if (rw <= 0.5f || rh <= 0.5f) return;
 
-    // Quick vertical cull against current clip
+    // Quick 2D cull against current dirty/clip rect (skips shaping & DirectWrite completely outside dirty rect)
     float s = dpiScale_;
-    if ((int)std::ceil(r.bottom * s) <= curClip_.t || (int)std::floor(r.top * s) >= curClip_.b) return;
+    if ((int)std::ceil(r.bottom * s) <= curClip_.t || (int)std::floor(r.top * s) >= curClip_.b ||
+        (int)std::ceil(r.right * s) <= curClip_.l || (int)std::floor(r.left * s) >= curClip_.r) return;
 
     IDWriteTextFormat* fmt = GetFormat(px, weight, hAlign, vAlign, wrap, ellipsis);
     if (!fmt) return;

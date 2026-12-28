@@ -100,7 +100,9 @@ private:
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT WndProc(UINT msg, WPARAM wp, LPARAM lp);
     void ApplyTitleBarTheme();
-    void RenderFrame(HDC paintDc);
+    void RenderFrame(HDC paintDc, const RECT* dirtyRc = nullptr);
+    void InvalidateDipRect(D2D1_RECT_F r);
+    bool RunOutOfProcessPicker(const std::wstring& pickerArgs, std::string& pathOut);
     void RenderTopBar(D2DEngine& gfx, const Palette& p, float W);
     void RenderDropdownPopup(D2DEngine& gfx, const Palette& p, float W, float H);
     void RenderTooltip(D2DEngine& gfx, const Palette& p, float W, float H);
@@ -174,6 +176,7 @@ private:
     // Interaction & overlays
     std::vector<HitZone> hits_;
     std::string hoverId_;
+    D2D1_RECT_F hoverRect_{};
     std::string hoverTip_;
     int cursorKind_ = 0; // 0=arrow, 1=hand, 2=ibeam
     bool trackingLeave_ = false;

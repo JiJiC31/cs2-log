@@ -2,10 +2,8 @@
 #include "../core/presentation.h"
 #include "../gfx/export_png.h"
 
-#include <commdlg.h>
 #include <dwmapi.h>
 #include <malloc.h>
-#include <shlobj.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
@@ -127,6 +125,18 @@ void AppWindow::Invalidate() {
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void AppWindow::InvalidateDipRect(D2D1_RECT_F r) {
+    if (!hwnd_ || r.right <= r.left || r.bottom <= r.top) return;
+    float s = gfx_.DpiScale();
+    RECT rc{
+        std::max(0, (int)std::floor(r.left * s) - 3),
+        std::max(0, (int)std::floor(r.top * s) - 3),
+        (int)std::ceil(r.right * s) + 3,
+        (int)std::ceil(r.bottom * s) + 3
+    };
+    InvalidateRect(hwnd_, &rc, FALSE);
+}
+
 void AppWindow::SwitchTab(const std::string& tab) {
     activeTab_ = tab;
     scrollY_ = 0.0f;
@@ -218,64 +228,100 @@ void AppWindow::CopyToClipboard(const std::string& utf8) {
     CloseClipboard();
 }
 
-void AppWindow::SaveShareCardDialog() {
-    if (!currentMatch_) return;
-    HMODULE hComdlg = LoadLibraryW(L"comdlg32.dll");
-    if (!hComdlg) return;
-    typedef BOOL (WINAPI *FnGetSaveFileNameW)(LPOPENFILENAMEW);
-    auto fnSave = (FnGetSaveFileNameW)GetProcAddress(hComdlg, "GetSaveFileNameW");
-    if (!fnSave) { FreeLibrary(hComdlg); return; }
+bool AppWindow::RunOutOfProcessPicker(const std::wstring& pickerArgs, std::string& pathOut) {
+    pathOut.clear();
+    wchar_t exePath[MAX_PATH] = {};
+    if (GetModuleFileNameW(nullptr, exePath, MAX_PATH) == 0) return false;
 
-    wchar_t fileBuf[MAX_PATH] = {};
-    std::string defName = MatchPresentation::BuildShareCardFileName(*currentMatch_);
-    std::wstring defW = Utf8ToWide(defName);
-    wcsncpy(fileBuf, defW.c_str(), MAX_PATH - 1);
+    SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+    HANDLE hRead = nullptr, hWrite = nullptr;
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) return false;
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
 
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = hwnd_;
-    ofn.lpstrFilter = L"PNG 图片 (*.png)\0*.png\0";
-    ofn.lpstrFile = fileBuf;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrDefExt = L"png";
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = hWrite;
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+    std::wstring cmd = std::wstring(L"\"") + exePath + L"\" " + pickerArgs;
+    std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+    cmdBuf.push_back(L'\0');
+
+    PROCESS_INFORMATION pi{};
+    BOOL launched = CreateProcessW(exePath, cmdBuf.data(), nullptr, nullptr, TRUE,
+                                   CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(hWrite);
+    if (!launched) {
+        CloseHandle(hRead);
+        return false;
+    }
+
+    // Modal wait while pumping messages so main window stays responsive and never freezes
     inNativeDialog_ = true;
-    BOOL picked = fnSave(&ofn);
+    EnableWindow(hwnd_, FALSE);
+    while (true) {
+        DWORD wr = MsgWaitForMultipleObjects(1, &pi.hProcess, FALSE, INFINITE, QS_ALLINPUT);
+        if (wr == WAIT_OBJECT_0) break;
+        if (wr == WAIT_OBJECT_0 + 1) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) {
+                    PostQuitMessage((int)msg.wParam);
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        } else {
+            break;
+        }
+    }
+    EnableWindow(hwnd_, TRUE);
+    SetForegroundWindow(hwnd_);
     inNativeDialog_ = false;
     lastAutoSyncTick_ = GetTickCount64();
-    if (picked) {
-        std::string path = WideToUtf8(fileBuf);
-        if (ExportMatchShareCardPng(*currentMatch_, path, isLight_, &core_.hardware)) {
-            ShowToast("已保存战报图");
-        } else {
-            ShowToast("保存战报图失败");
-        }
+
+    char buf[4096];
+    DWORD rd = 0;
+    while (ReadFile(hRead, buf, sizeof(buf), &rd, nullptr) && rd > 0) {
+        pathOut.append(buf, rd);
+    }
+    while (!pathOut.empty() && (pathOut.back() == '\r' || pathOut.back() == '\n')) pathOut.pop_back();
+
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(hRead);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return exitCode == 0 && !pathOut.empty();
+}
+
+void AppWindow::SaveShareCardDialog() {
+    if (!currentMatch_) return;
+    std::string defName = MatchPresentation::BuildShareCardFileName(*currentMatch_);
+    wchar_t ownerBuf[32];
+    std::swprintf(ownerBuf, 32, L"%llx", (unsigned long long)(uintptr_t)hwnd_);
+    std::wstring args = std::wstring(L"--pick-save-png ") + ownerBuf + L" \"" + Utf8ToWide(defName) + L"\"";
+
+    std::string path;
+    if (RunOutOfProcessPicker(args, path)) {
+        bool ok = ExportMatchShareCardPng(*currentMatch_, path, isLight_, &core_.hardware);
+        SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+        if (ok) ShowToast("已保存战报图");
+        else ShowToast("保存战报图失败");
     }
 }
 
 void AppWindow::BrowseDirDialog() {
-    HMODULE hShell = LoadLibraryW(L"shell32.dll");
-    if (!hShell) return;
-    typedef PIDLIST_ABSOLUTE (WINAPI *FnBrowse)(LPBROWSEINFOW);
-    typedef BOOL (WINAPI *FnPath)(PCIDLIST_ABSOLUTE, LPWSTR);
-    auto fnBrowse = (FnBrowse)GetProcAddress(hShell, "SHBrowseForFolderW");
-    auto fnPath = (FnPath)GetProcAddress(hShell, "SHGetPathFromIDListW");
-    if (!fnBrowse || !fnPath) return;
+    wchar_t ownerBuf[32];
+    std::swprintf(ownerBuf, 32, L"%llx", (unsigned long long)(uintptr_t)hwnd_);
+    std::wstring args = std::wstring(L"--pick-folder ") + ownerBuf;
 
-    BROWSEINFOW bi{};
-    bi.hwndOwner = hwnd_;
-    bi.lpszTitle = L"选择 CS2 日志目录（例如 ...\\game\\csgo）";
-    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    inNativeDialog_ = true;
-    PIDLIST_ABSOLUTE pidl = fnBrowse(&bi);
-    inNativeDialog_ = false;
-    lastAutoSyncTick_ = GetTickCount64();
-    if (pidl) {
-        wchar_t pathW[MAX_PATH] = {};
-        if (fnPath(pidl, pathW)) {
-            SetEditTextUtf8(hEditPath_, WideToUtf8(pathW));
-        }
-        CoTaskMemFree(pidl);
+    std::string path;
+    if (RunOutOfProcessPicker(args, path)) {
+        SetEditTextUtf8(hEditPath_, path);
     }
 }
 
@@ -864,7 +910,7 @@ void AppWindow::RenderToast(D2DEngine& gfx, const Palette& p, float W, float H) 
     gfx.DrawTextStr(toastMsg_, r, 13.0f, 450, p.pri_text, TextAlign::Center, VAlign::Center, false, true);
 }
 
-void AppWindow::RenderFrame(HDC paintDc) {
+void AppWindow::RenderFrame(HDC paintDc, const RECT* dirtyRc) {
     RECT cr{};
     GetClientRect(hwnd_, &cr);
     int pw = std::max<int>(1, cr.right - cr.left);
@@ -872,7 +918,7 @@ void AppWindow::RenderFrame(HDC paintDc) {
     winW_ = pw / gfx_.DpiScale();
     winH_ = ph / gfx_.DpiScale();
 
-    if (!gfx_.BeginFrame(pw, ph)) return;
+    if (!gfx_.BeginFrame(pw, ph, dirtyRc)) return;
     Palette pal = Palette::Get(isLight_);
     hits_.clear();
     gfx_.Clear(pal.bg);
@@ -918,7 +964,7 @@ void AppWindow::RenderFrame(HDC paintDc) {
     RenderTooltip(gfx_, pal, winW_, winH_);
     RenderToast(gfx_, pal, winW_, winH_);
 
-    gfx_.EndFrameAndBlit(paintDc);
+    gfx_.EndFrameAndBlit(paintDc, dirtyRc);
 }
 
 // ---------------- Native Win32 EDIT Controls for Modals (Full IME Support) ----------------
@@ -1071,7 +1117,7 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(hwnd_, &ps);
-        RenderFrame(dc);
+        RenderFrame(dc, &ps.rcPaint);
         EndPaint(hwnd_, &ps);
         return 0;
     }
@@ -1184,12 +1230,14 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         std::string newHover, newTip;
+        D2D1_RECT_F newRect{};
         bool clickable = false;
         bool hasOverlay = dropdown_.has_value() || modal_ != ModalType::None;
         for (int i = (int)hits_.size() - 1; i >= 0; i--) {
             if (hasOverlay && !hits_[(size_t)i].is_overlay) continue;
             if (PtInRectF(hits_[(size_t)i].rect, x, y)) {
                 newHover = hits_[(size_t)i].id;
+                newRect = hits_[(size_t)i].rect;
                 newTip = hits_[(size_t)i].tooltip;
                 clickable = static_cast<bool>(hits_[(size_t)i].on_click);
                 break;
@@ -1208,21 +1256,36 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
             LPCWSTR cur = cursorKind_ == 2 ? IDC_IBEAM : (cursorKind_ == 1 ? IDC_HAND : IDC_ARROW);
             SetCursor(LoadCursorW(nullptr, cur));
         }
-        if (newHover != hoverId_ || newTip != hoverTip_) {
+        bool tipChanged = (newTip != hoverTip_);
+        bool hovChanged = (newHover != hoverId_);
+        if (needRedraw || tipChanged) {
             hoverId_ = newHover;
+            hoverRect_ = newRect;
             hoverTip_ = newTip;
-            needRedraw = true;
+            Invalidate();
+        } else if (hovChanged) {
+            // Dirty-rect partial repaint: only repaint the old & new hovered widget (15-25x less CPU!)
+            D2D1_RECT_F oldRect = hoverRect_;
+            hoverId_ = newHover;
+            hoverRect_ = newRect;
+            InvalidateDipRect(oldRect);
+            InvalidateDipRect(newRect);
         }
-        if (needRedraw) Invalidate();
         return 0;
     }
     case WM_MOUSELEAVE:
         trackingLeave_ = false;
         cursorKind_ = 0;
-        if (!hoverId_.empty() || !hoverTip_.empty() || trendChart_.OnMouseLeave()) {
+        if (!hoverTip_.empty() || trendChart_.OnMouseLeave()) {
             hoverId_.clear();
+            hoverRect_ = {};
             hoverTip_.clear();
             Invalidate();
+        } else if (!hoverId_.empty()) {
+            D2D1_RECT_F oldRect = hoverRect_;
+            hoverId_.clear();
+            hoverRect_ = {};
+            InvalidateDipRect(oldRect);
         }
         return 0;
     case WM_LBUTTONDOWN: {

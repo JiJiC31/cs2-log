@@ -4,7 +4,10 @@
 #include "gfx/export_png.h"
 #include "ui/app_window.h"
 
+#include <commdlg.h>
 #include <psapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <tlhelp32.h>
 #include <cstdio>
 #include <filesystem>
@@ -224,6 +227,89 @@ int RunStressBench(HINSTANCE hInst, const std::string& statePath, const std::str
     return ok ? 0 : 1;
 }
 
+int RunIsolatedSavePngPicker(const std::string& ownerHex, const std::string& defaultName) {
+    HMODULE hComdlg = LoadLibraryW(L"comdlg32.dll");
+    if (!hComdlg) return 1;
+    typedef BOOL (WINAPI *FnGetSaveFileNameW)(LPOPENFILENAMEW);
+    auto fnSave = (FnGetSaveFileNameW)GetProcAddress(hComdlg, "GetSaveFileNameW");
+    if (!fnSave) return 1;
+
+    HWND owner = reinterpret_cast<HWND>((uintptr_t)std::strtoull(ownerHex.c_str(), nullptr, 16));
+    wchar_t fileBuf[MAX_PATH] = {};
+    std::wstring defW = Utf8ToWide(defaultName);
+    wcsncpy(fileBuf, defW.c_str(), MAX_PATH - 1);
+
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = IsWindow(owner) ? owner : nullptr;
+    ofn.lpstrFilter = L"PNG 图片 (*.png)\0*.png\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrDefExt = L"png";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!fnSave(&ofn)) return 1;
+
+    std::string utf8 = WideToUtf8(fileBuf);
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD wr = 0;
+    if (hOut && hOut != INVALID_HANDLE_VALUE) {
+        WriteFile(hOut, utf8.data(), (DWORD)utf8.size(), &wr, nullptr);
+    }
+    return 0;
+}
+
+int RunIsolatedFolderPicker(const std::string& ownerHex) {
+    HWND owner = reinterpret_cast<HWND>((uintptr_t)std::strtoull(ownerHex.c_str(), nullptr, 16));
+    HWND validOwner = IsWindow(owner) ? owner : nullptr;
+    std::string picked;
+
+    // Prefer modern Explorer IFileOpenDialog (FOS_PICKFOLDERS)
+    IFileOpenDialog* dlg = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))) && dlg) {
+        DWORD opts = 0;
+        if (SUCCEEDED(dlg->GetOptions(&opts))) {
+            dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+        }
+        dlg->SetTitle(L"选择 CS2 日志目录（例如 ...\\game\\csgo）");
+        if (SUCCEEDED(dlg->Show(validOwner))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+                PWSTR pathW = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &pathW)) && pathW) {
+                    picked = WideToUtf8(pathW);
+                    CoTaskMemFree(pathW);
+                }
+                item->Release();
+            }
+        }
+        dlg->Release();
+    } else if (HMODULE hShell = LoadLibraryW(L"shell32.dll")) {
+        typedef PIDLIST_ABSOLUTE (WINAPI *FnBrowse)(LPBROWSEINFOW);
+        typedef BOOL (WINAPI *FnPath)(PCIDLIST_ABSOLUTE, LPWSTR);
+        auto fnBrowse = (FnBrowse)GetProcAddress(hShell, "SHBrowseForFolderW");
+        auto fnPath = (FnPath)GetProcAddress(hShell, "SHGetPathFromIDListW");
+        if (fnBrowse && fnPath) {
+            BROWSEINFOW bi{};
+            bi.hwndOwner = validOwner;
+            bi.lpszTitle = L"选择 CS2 日志目录（例如 ...\\game\\csgo）";
+            bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+            if (PIDLIST_ABSOLUTE pidl = fnBrowse(&bi)) {
+                wchar_t pathW[MAX_PATH] = {};
+                if (fnPath(pidl, pathW)) picked = WideToUtf8(pathW);
+                CoTaskMemFree(pidl);
+            }
+        }
+    }
+
+    if (picked.empty()) return 1;
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD wr = 0;
+    if (hOut && hOut != INVALID_HANDLE_VALUE) {
+        WriteFile(hOut, picked.data(), (DWORD)picked.size(), &wr, nullptr);
+    }
+    return 0;
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
@@ -237,6 +323,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     auto args = ParseCmdLineArgs(GetCommandLineW());
+    // Out-of-process isolated native file/folder picker (exits immediately after dialog closes so 0 Shell DLLs pollute main process)
+    if (args.size() >= 4 && args[1] == "--pick-save-png") {
+        int rc = RunIsolatedSavePngPicker(args[2], args[3]);
+        CoUninitialize();
+        return rc;
+    }
+    if (args.size() >= 3 && args[1] == "--pick-folder") {
+        int rc = RunIsolatedFolderPicker(args[2]);
+        CoUninitialize();
+        return rc;
+    }
+
     std::string mode, argPath, themeOverride;
     for (size_t i = 1; i < args.size(); i++) {
         const std::string& a = args[i];
