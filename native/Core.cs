@@ -329,6 +329,20 @@ namespace CS2Log
         public int log_files_count;
     }
 
+    public class FacetCount
+    {
+        public string value;
+        public int count;
+    }
+
+    public class FilterFacets
+    {
+        public int total_count;
+        public List<FacetCount> maps;
+        public List<FacetCount> modes;
+        public List<FacetCount> days;
+    }
+
     public class SyncSummary
     {
         public int files_total;
@@ -1156,6 +1170,16 @@ namespace CS2Log
 
         private static readonly Regex FilenameRe = new Regex(@"^pwa_(\d+)_(\d{4})(\d{2})(\d{2})\.log$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex SteamAuthRe = new Regex(@"\[SteamNetSockets\]\s+AuthStatus\s+\(steamid:(\d+)\):", RegexOptions.Compiled);
+
+        public static bool IsIndividualSteamId(string sid)
+        {
+            if (string.IsNullOrEmpty(sid) || sid.Length != 17) return false;
+            ulong val;
+            if (!ulong.TryParse(sid, NumberStyles.None, Inv, out val)) return false;
+            ulong universe = (val >> 56) & 0xFFUL;
+            ulong accountType = (val >> 52) & 0xFUL;
+            return universe == 1UL && accountType == 1UL;
+        }
         private static readonly Regex TsRe = new Regex(@"^(\d{2})/(\d{2}) (\d{2}):(\d{2}):(\d{2})\s+(.*)$", RegexOptions.Compiled);
         private static readonly Regex RenderDevRe = new Regex(@"\[RenderSystem\] Creating (?:render )?device for graphics adapter \d+ '([^']+)' \[[^\]]+\]:\s*([\d.]+)", RegexOptions.Compiled);
         private static readonly Regex SwapchainRe = new Regex(@"Successfully created dx11 swap chain \[([^\]]+)\]", RegexOptions.Compiled);
@@ -2013,7 +2037,7 @@ namespace CS2Log
                     if (!isPwaLog && body.IndexOf("AuthStatus (steamid:", StringComparison.Ordinal) >= 0)
                     {
                         Match mAuth = SteamAuthRe.Match(body);
-                        if (mAuth.Success)
+                        if (mAuth.Success && IsIndividualSteamId(mAuth.Groups[1].Value))
                         {
                             currentSteamId = mAuth.Groups[1].Value;
                             if (pendingMatch != null && string.IsNullOrEmpty(pendingMatch.steam_id))
@@ -2735,6 +2759,10 @@ namespace CS2Log
                         {
                             MatchRecord pm = prev.matches[pi];
                             if (pm == null || string.IsNullOrEmpty(pm.match_uid)) continue;
+                            if (!string.IsNullOrEmpty(pm.steam_id) && !LogParser.IsIndividualSteamId(pm.steam_id))
+                            {
+                                pm.steam_id = "";
+                            }
                             if (!mergedIdx.ContainsKey(pm.match_uid))
                             {
                                 mergedIdx[pm.match_uid] = merged.Count;
@@ -2956,6 +2984,116 @@ namespace CS2Log
                     return a.id.CompareTo(b.id);
                 });
                 return filtered;
+            }
+        }
+
+        private static bool ModeMatches(MatchRecord m, string mode)
+        {
+            if (string.IsNullOrEmpty(mode)) return true;
+            if (mode == "online")
+            {
+                return m.mode_tag == "match_online" || m.mode_tag == "short_online";
+            }
+            return m.mode_tag == mode;
+        }
+
+        public FilterFacets GetFilterFacets(string steamId, string mapName, string mode, bool hideNoise, int? days, bool anomalyOnly)
+        {
+            string curCutoff = ComputeCutoff(days);
+            string cut7 = ComputeCutoff(7);
+            string cut30 = ComputeCutoff(30);
+            string cut90 = ComputeCutoff(90);
+
+            lock (_lock)
+            {
+                int totalCount = 0;
+                Dictionary<string, int> mapCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+                int modeAll = 0, modeOnline = 0, modeMatch = 0, modeShort = 0, modeOffline = 0;
+                int day7 = 0, day30 = 0, day90 = 0, dayAll = 0;
+
+                foreach (MatchRecord m in _matchesByUid.Values)
+                {
+                    if (!string.IsNullOrEmpty(steamId) && m.steam_id != steamId) continue;
+                    if (hideNoise && m.is_noise != 0) continue;
+                    if (anomalyOnly && m.health_status != "warn" && m.health_status != "bad") continue;
+
+                    string ended = m.ended_at ?? "";
+                    bool okMap = string.IsNullOrEmpty(mapName) || m.map_name == mapName;
+                    bool okMode = ModeMatches(m, mode);
+                    bool okDays = curCutoff == null || string.Compare(ended, curCutoff, StringComparison.Ordinal) >= 0;
+
+                    if (okMap && okMode && okDays) totalCount++;
+
+                    if (okMode && okDays)
+                    {
+                        string mp = m.map_name;
+                        if (!string.IsNullOrEmpty(mp) && mp != "<empty>")
+                        {
+                            int cnt;
+                            mapCounts[mp] = mapCounts.TryGetValue(mp, out cnt) ? (cnt + 1) : 1;
+                        }
+                    }
+
+                    if (okMap && okDays)
+                    {
+                        modeAll++;
+                        if (m.mode_tag == "match_online")
+                        {
+                            modeOnline++;
+                            modeMatch++;
+                        }
+                        else if (m.mode_tag == "short_online")
+                        {
+                            modeOnline++;
+                            modeShort++;
+                        }
+                        else if (m.mode_tag == "offline")
+                        {
+                            modeOffline++;
+                        }
+                    }
+
+                    if (okMap && okMode)
+                    {
+                        dayAll++;
+                        if (string.Compare(ended, cut90, StringComparison.Ordinal) >= 0) day90++;
+                        if (string.Compare(ended, cut30, StringComparison.Ordinal) >= 0) day30++;
+                        if (string.Compare(ended, cut7, StringComparison.Ordinal) >= 0) day7++;
+                    }
+                }
+
+                List<FacetCount> maps = new List<FacetCount>(mapCounts.Count);
+                foreach (KeyValuePair<string, int> kv in mapCounts)
+                {
+                    maps.Add(new FacetCount { value = kv.Key, count = kv.Value });
+                }
+                maps.Sort(delegate(FacetCount a, FacetCount b)
+                {
+                    int c = b.count.CompareTo(a.count);
+                    if (c != 0) return c;
+                    return string.Compare(a.value, b.value, StringComparison.Ordinal);
+                });
+
+                List<FacetCount> modes = new List<FacetCount>(5);
+                modes.Add(new FacetCount { value = "", count = modeAll });
+                modes.Add(new FacetCount { value = "online", count = modeOnline });
+                modes.Add(new FacetCount { value = "match_online", count = modeMatch });
+                modes.Add(new FacetCount { value = "short_online", count = modeShort });
+                modes.Add(new FacetCount { value = "offline", count = modeOffline });
+
+                List<FacetCount> dayList = new List<FacetCount>(4);
+                dayList.Add(new FacetCount { value = "7", count = day7 });
+                dayList.Add(new FacetCount { value = "30", count = day30 });
+                dayList.Add(new FacetCount { value = "90", count = day90 });
+                dayList.Add(new FacetCount { value = "", count = dayAll });
+
+                return new FilterFacets
+                {
+                    total_count = totalCount,
+                    maps = maps,
+                    modes = modes,
+                    days = dayList
+                };
             }
         }
 
@@ -4271,11 +4409,11 @@ namespace CS2Log
                     LastSync = new SyncSummary();
                     return LastSync;
                 }
-                bool needMigrate = !string.Equals(Store.GetSetting("schema_version", ""), "2", StringComparison.Ordinal);
+                bool needMigrate = !string.Equals(Store.GetSetting("schema_version", ""), "3", StringComparison.Ordinal);
                 LastSync = Store.SyncLogDir(LogDir, force || needMigrate);
                 if (needMigrate && LastSync.save_ok && LastSync.files_failed == 0)
                 {
-                    Store.SetSetting("schema_version", "2");
+                    Store.SetSetting("schema_version", "3");
                 }
                 return LastSync;
             }

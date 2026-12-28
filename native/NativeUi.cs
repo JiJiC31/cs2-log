@@ -64,15 +64,47 @@ namespace CS2Log
         public static readonly SolidColorBrush LogoBlue = FreezeBrush("#58A6FF");
         public static readonly SolidColorBrush LogoAmber = FreezeBrush("#E5A93C");
 
-        public static readonly FontFamily UiFont = new FontFamily("Segoe UI, Microsoft YaHei");
-        public static readonly FontFamily MonoFont = new FontFamily("Consolas, Microsoft YaHei");
+        public static readonly FontFamily UiFont = new FontFamily("Segoe UI, Microsoft YaHei UI");
+        public static readonly FontFamily MonoFont = new FontFamily("Consolas, Microsoft YaHei UI");
+
+        public static double GetDpiScale(Visual v)
+        {
+            try
+            {
+                PresentationSource src = v != null ? PresentationSource.FromVisual(v) : null;
+                if (src != null && src.CompositionTarget != null)
+                {
+                    double m11 = src.CompositionTarget.TransformToDevice.M11;
+                    if (m11 > 0.5 && m11 < 6.0) return m11;
+                }
+            }
+            catch
+            {
+            }
+            return 1.0;
+        }
+
+        public static void ApplyDpiTextMode(Window win)
+        {
+            if (win == null) return;
+            double scale = GetDpiScale(win);
+            TextFormattingMode want = scale >= 1.20 ? TextFormattingMode.Ideal : TextFormattingMode.Display;
+            if (TextOptions.GetTextFormattingMode(win) != want)
+            {
+                TextOptions.SetTextFormattingMode(win, want);
+            }
+        }
 
         public static void ConfigureWindowText(Window win)
         {
             if (win == null) return;
             win.FontFamily = UiFont;
-            TextOptions.SetTextFormattingMode(win, TextFormattingMode.Ideal);
-            TextOptions.SetTextRenderingMode(win, TextRenderingMode.Grayscale);
+            win.UseLayoutRounding = true;
+            TextOptions.SetTextFormattingMode(win, TextFormattingMode.Display);
+            TextOptions.SetTextRenderingMode(win, TextRenderingMode.ClearType);
+            RenderOptions.SetClearTypeHint(win, ClearTypeHint.Enabled);
+            win.SourceInitialized += delegate(object s, EventArgs e) { ApplyDpiTextMode(win); };
+            win.LocationChanged += delegate(object s, EventArgs e) { ApplyDpiTextMode(win); };
         }
 
         public const string LowFpsToolTip = "按 CS2 日志每秒最慢帧中位数 (1s max P50) 换算，专门反映持续或周期性掉帧；如遇扎堆掉帧或菜单 200 帧限帧，数值可能略高于 1% Low";
@@ -107,7 +139,7 @@ namespace CS2Log
                 Accent = FreezeBrush("#E5A93C");
                 AccentHover = FreezeBrush("#EFB851");
                 PrimaryBtnText = FreezeBrush("#111317");
-                SelectedRow = FreezeBrush("#262117");
+                SelectedRow = FreezeBrush("#1E2532");
                 Blue = FreezeBrush("#58A6FF");
                 Ok = FreezeBrush("#34D399");
                 Warn = FreezeBrush("#F59E0B");
@@ -136,8 +168,8 @@ namespace CS2Log
                 Text = FreezeBrush("#111827");
                 TextSec = FreezeBrush("#4B5563");
                 TextMuted = FreezeBrush("#6B7280");
-                Accent = FreezeBrush("#B36B00");
-                AccentHover = FreezeBrush("#985A00");
+                Accent = FreezeBrush("#9A5B00");
+                AccentHover = FreezeBrush("#824C00");
                 PrimaryBtnText = FreezeBrush("#FFFFFF");
                 SelectedRow = FreezeBrush("#FDF6E7");
                 Blue = FreezeBrush("#1D6FE2");
@@ -199,6 +231,10 @@ namespace CS2Log
             if (!isLight)
             {
                 appRes["AccentPressedBrush"] = FreezeBrush("#D99B2B");
+                appRes["PrimaryBtnBgBrush"] = FreezeBrush("#E8ECF4");
+                appRes["PrimaryBtnHoverBgBrush"] = FreezeBrush("#FFFFFF");
+                appRes["PrimaryBtnPressedBgBrush"] = FreezeBrush("#CBD5E1");
+                appRes["PrimaryBtnBorderBrush"] = FreezeBrush("#E8ECF4");
                 appRes["ButtonPressedBgBrush"] = FreezeBrush("#222938");
                 appRes["AlertActionBgBrush"] = FreezeBrush("#14FFFFFF");
                 appRes["AlertActionHoverBgBrush"] = FreezeBrush("#24FFFFFF");
@@ -208,11 +244,17 @@ namespace CS2Log
                 appRes["ScrollThumbHoverBrush"] = FreezeBrush("#455269");
                 appRes["ScrollThumbDragBrush"] = FreezeBrush("#586680");
                 appRes["SelectionBrush"] = FreezeBrush("#55E5A93C");
+                appRes["SegTrackBgBrush"] = FreezeBrush("#0E1219");
+                appRes["SegActiveBgBrush"] = FreezeBrush("#242D3E");
                 appRes["PopupShadowOpacity"] = 0.45;
             }
             else
             {
                 appRes["AccentPressedBrush"] = FreezeBrush("#995E06");
+                appRes["PrimaryBtnBgBrush"] = FreezeBrush("#181D27");
+                appRes["PrimaryBtnHoverBgBrush"] = FreezeBrush("#2B3344");
+                appRes["PrimaryBtnPressedBgBrush"] = FreezeBrush("#0F131B");
+                appRes["PrimaryBtnBorderBrush"] = FreezeBrush("#12161F");
                 appRes["ButtonPressedBgBrush"] = FreezeBrush("#E2E8F0");
                 appRes["AlertActionBgBrush"] = FreezeBrush("#0D000000");
                 appRes["AlertActionHoverBgBrush"] = FreezeBrush("#1A000000");
@@ -222,6 +264,8 @@ namespace CS2Log
                 appRes["ScrollThumbHoverBrush"] = FreezeBrush("#9AA8BC");
                 appRes["ScrollThumbDragBrush"] = FreezeBrush("#7B8AA1");
                 appRes["SelectionBrush"] = FreezeBrush("#44C67D0E");
+                appRes["SegTrackBgBrush"] = FreezeBrush("#E5EBF3");
+                appRes["SegActiveBgBrush"] = FreezeBrush("#FFFFFF");
                 appRes["PopupShadowOpacity"] = 0.16;
             }
 
@@ -279,32 +323,34 @@ namespace CS2Log
 @"<ResourceDictionary xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
                      xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
   <Style x:Key='PrimaryBtn' TargetType='Button'>
-    <Setter Property='Background' Value='{DynamicResource AccentBrush}'/>
+    <Setter Property='Background' Value='{DynamicResource PrimaryBtnBgBrush}'/>
     <Setter Property='Foreground' Value='{DynamicResource PrimaryBtnTextBrush}'/>
-    <Setter Property='BorderBrush' Value='{DynamicResource AccentBrush}'/>
+    <Setter Property='BorderBrush' Value='{DynamicResource PrimaryBtnBorderBrush}'/>
     <Setter Property='BorderThickness' Value='1'/>
     <Setter Property='Padding' Value='14,0'/>
     <Setter Property='Height' Value='32'/>
     <Setter Property='FontSize' Value='13'/>
-    <Setter Property='FontWeight' Value='Bold'/>
+    <Setter Property='FontWeight' Value='Normal'/>
+    <Setter Property='TextOptions.TextFormattingMode' Value='Ideal'/>
+    <Setter Property='TextOptions.TextRenderingMode' Value='ClearType'/>
     <Setter Property='Cursor' Value='Hand'/>
     <Setter Property='FocusVisualStyle' Value='{x:Null}'/>
     <Setter Property='Template'>
       <Setter.Value>
         <ControlTemplate TargetType='Button'>
-          <Border x:Name='bd' Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}' CornerRadius='6' Padding='{TemplateBinding Padding}'>
+          <Border x:Name='bd' Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}' CornerRadius='5' Padding='{TemplateBinding Padding}'>
             <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center' RecognizesAccessKey='True'/>
           </Border>
           <ControlTemplate.Triggers>
             <Trigger Property='IsMouseOver' Value='True'>
-              <Setter TargetName='bd' Property='Background' Value='{DynamicResource AccentHoverBrush}'/>
-              <Setter TargetName='bd' Property='BorderBrush' Value='{DynamicResource AccentHoverBrush}'/>
+              <Setter TargetName='bd' Property='Background' Value='{DynamicResource PrimaryBtnHoverBgBrush}'/>
+              <Setter TargetName='bd' Property='BorderBrush' Value='{DynamicResource PrimaryBtnHoverBgBrush}'/>
             </Trigger>
             <Trigger Property='IsPressed' Value='True'>
-              <Setter TargetName='bd' Property='Background' Value='{DynamicResource AccentPressedBrush}'/>
+              <Setter TargetName='bd' Property='Background' Value='{DynamicResource PrimaryBtnPressedBgBrush}'/>
             </Trigger>
             <Trigger Property='IsEnabled' Value='False'>
-              <Setter TargetName='bd' Property='Opacity' Value='0.5'/>
+              <Setter TargetName='bd' Property='Opacity' Value='0.45'/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -380,6 +426,7 @@ namespace CS2Log
     <Setter Property='Height' Value='54'/>
     <Setter Property='FontSize' Value='15'/>
     <Setter Property='FontWeight' Value='Normal'/>
+    <Setter Property='TextOptions.TextFormattingMode' Value='Ideal'/>
     <Setter Property='Cursor' Value='Hand'/>
     <Setter Property='FocusVisualStyle' Value='{x:Null}'/>
     <Setter Property='Template'>
@@ -423,7 +470,7 @@ namespace CS2Log
               <Setter Property='Foreground' Value='{DynamicResource TextBrush}'/>
             </Trigger>
             <Trigger Property='Tag' Value='Active'>
-              <Setter TargetName='bd' Property='Background' Value='{DynamicResource SurfaceHoverBrush}'/>
+              <Setter TargetName='bd' Property='Background' Value='{DynamicResource SegActiveBgBrush}'/>
               <Setter Property='Foreground' Value='{DynamicResource TextBrush}'/>
               <Setter Property='FontWeight' Value='Bold'/>
             </Trigger>
@@ -588,15 +635,20 @@ namespace CS2Log
                               ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}'
                               ContentStringFormat='{TemplateBinding SelectionBoxItemStringFormat}'/>
             <Popup x:Name='Popup' Placement='Bottom' IsOpen='{TemplateBinding IsDropDownOpen}' AllowsTransparency='True' Focusable='False' PopupAnimation='Fade' VerticalOffset='4'>
-              <Border MinWidth='{TemplateBinding ActualWidth}' MaxHeight='{TemplateBinding MaxDropDownHeight}'
-                      Background='{DynamicResource SurfaceBrush}' BorderBrush='{DynamicResource BorderStrongBrush}' BorderThickness='1' CornerRadius='6' Padding='1,3'>
-                <Border.Effect>
-                  <DropShadowEffect BlurRadius='16' ShadowDepth='4' Opacity='{DynamicResource PopupShadowOpacity}' Color='#000000'/>
-                </Border.Effect>
-                <ScrollViewer SnapsToDevicePixels='True'>
-                  <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Contained'/>
-                </ScrollViewer>
-              </Border>
+              <Grid Margin='10,6,14,16'>
+                <Border Background='{DynamicResource SurfaceBrush}' CornerRadius='6'>
+                  <Border.Effect>
+                    <DropShadowEffect BlurRadius='14' ShadowDepth='3' Opacity='{DynamicResource PopupShadowOpacity}' Color='#000000'/>
+                  </Border.Effect>
+                </Border>
+                <Border MinWidth='{TemplateBinding ActualWidth}' MaxHeight='{TemplateBinding MaxDropDownHeight}'
+                        Background='{DynamicResource SurfaceBrush}' BorderBrush='{DynamicResource BorderStrongBrush}' BorderThickness='1' CornerRadius='6' Padding='1,3'
+                        RenderOptions.ClearTypeHint='Enabled' TextOptions.TextFormattingMode='Display' TextOptions.TextRenderingMode='ClearType'>
+                  <ScrollViewer SnapsToDevicePixels='True'>
+                    <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Contained'/>
+                  </ScrollViewer>
+                </Border>
+              </Grid>
             </Popup>
           </Grid>
         </ControlTemplate>
@@ -803,13 +855,17 @@ namespace CS2Log
         <ControlTemplate TargetType='CalendarItem'>
           <ControlTemplate.Resources>
             <DataTemplate x:Key='{x:Static CalendarItem.DayTitleTemplateResourceKey}'>
-              <TextBlock Text='{Binding}' FontSize='11' FontWeight='Medium' Foreground='{DynamicResource TextMutedBrush}' HorizontalAlignment='Center' Margin='0,4,0,4'/>
+              <TextBlock Text='{Binding}' FontSize='11' FontWeight='Normal' Foreground='{DynamicResource TextMutedBrush}' HorizontalAlignment='Center' Margin='0,4,0,4'/>
             </DataTemplate>
           </ControlTemplate.Resources>
-          <Border Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}' CornerRadius='6' Padding='8'>
-            <Border.Effect>
-              <DropShadowEffect BlurRadius='16' ShadowDepth='4' Opacity='{DynamicResource PopupShadowOpacity}' Color='#000000'/>
-            </Border.Effect>
+          <Grid Margin='10,6,14,16'>
+            <Border Background='{TemplateBinding Background}' CornerRadius='6'>
+              <Border.Effect>
+                <DropShadowEffect BlurRadius='14' ShadowDepth='3' Opacity='{DynamicResource PopupShadowOpacity}' Color='#000000'/>
+              </Border.Effect>
+            </Border>
+            <Border Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}' CornerRadius='6' Padding='8'
+                    RenderOptions.ClearTypeHint='Enabled' TextOptions.TextFormattingMode='Display' TextOptions.TextRenderingMode='ClearType'>
             <Grid x:Name='PART_Root'>
               <Grid.RowDefinitions>
                 <RowDefinition Height='Auto'/>
@@ -824,7 +880,7 @@ namespace CS2Log
                 <Button x:Name='PART_PreviousButton' Grid.Column='0' Style='{StaticResource ThemedCalBtn}' Focusable='False'>
                   <Path Data='M 5 0 L 0 4 L 5 8' Stroke='{DynamicResource TextSecBrush}' StrokeThickness='1.5' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>
                 </Button>
-                <Button x:Name='PART_HeaderButton' Grid.Column='1' Style='{StaticResource ThemedCalBtn}' FontWeight='SemiBold' Foreground='{DynamicResource TextBrush}' Focusable='False'/>
+                <Button x:Name='PART_HeaderButton' Grid.Column='1' Style='{StaticResource ThemedCalBtn}' FontWeight='Bold' Foreground='{DynamicResource TextBrush}' Focusable='False'/>
                 <Button x:Name='PART_NextButton' Grid.Column='2' Style='{StaticResource ThemedCalBtn}' Focusable='False'>
                   <Path Data='M 0 0 L 5 4 L 0 8' Stroke='{DynamicResource TextSecBrush}' StrokeThickness='1.5' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>
                 </Button>
@@ -864,6 +920,7 @@ namespace CS2Log
               </Grid>
             </Grid>
           </Border>
+          </Grid>
         </ControlTemplate>
       </Setter.Value>
     </Setter>
@@ -965,14 +1022,28 @@ namespace CS2Log
         [DllImport("dwmapi.dll", PreserveSig = true)]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+        private static FontWeight NormalizeUiWeight(FontWeight weight)
+        {
+            if (weight == FontWeights.Medium || weight == FontWeights.SemiBold)
+            {
+                return FontWeights.Normal;
+            }
+            return weight;
+        }
+
         public static TextBlock MakeText(string text, double size, Brush fg, FontWeight weight)
         {
             TextBlock tb = new TextBlock();
             tb.Text = text ?? "";
             tb.FontSize = size;
             tb.Foreground = fg ?? Text;
-            tb.FontWeight = weight;
+            FontWeight w = NormalizeUiWeight(weight);
+            tb.FontWeight = w;
             tb.VerticalAlignment = VerticalAlignment.Center;
+            if (size >= 14.0 || w == FontWeights.Bold)
+            {
+                TextOptions.SetTextFormattingMode(tb, TextFormattingMode.Ideal);
+            }
             return tb;
         }
 
@@ -981,9 +1052,14 @@ namespace CS2Log
             TextBlock tb = new TextBlock();
             tb.Text = text ?? "";
             tb.FontSize = size;
-            tb.FontWeight = weight;
+            FontWeight w = NormalizeUiWeight(weight);
+            tb.FontWeight = w;
             tb.VerticalAlignment = VerticalAlignment.Center;
             tb.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
+            if (size >= 14.0 || w == FontWeights.Bold)
+            {
+                TextOptions.SetTextFormattingMode(tb, TextFormattingMode.Ideal);
+            }
             return tb;
         }
 
@@ -1020,33 +1096,83 @@ namespace CS2Log
         public bool ShowAvg = true;
         public bool ShowP1 = true;
         public bool ShowP01 = true;
+        public bool IsBarMode = false;
 
         public event Action<MatchRecord> MatchClicked;
         public event Action<MatchRecord, double, double> MatchHovered;
         public event Action HoverCleared;
 
         private readonly List<double> _pointX = new List<double>();
+        private readonly List<Rect> _barSlots = new List<Rect>();
         private int _hoveredIdx = -1;
         private readonly Typeface _tf;
+        private readonly Typeface _numTf;
+
+        private double _barScrollX;
+        private double _barMaxScrollX;
+        private bool _barAutoStickRight = true;
+        private bool _isDraggingScroll;
+        private double _dragStartX;
+        private double _dragStartScroll;
+        private Rect _scrollTrackRect = Rect.Empty;
+        private Rect _scrollThumbRect = Rect.Empty;
+        private double _lastChartLeft;
+        private double _lastChartRight;
 
         private Pen _gridPen;
+        private Pen _baseLinePen;
         private Pen _crosshairPen;
         private Pen _milestonePen;
         private Pen _avgPen;
         private Pen _p1Pen;
         private Pen _p01Pen;
+        private Brush _barAvg;
+        private Brush _barP1;
+        private Brush _barP01;
+        private Brush _barAvgDim;
+        private Brush _barP1Dim;
+        private Brush _barP01Dim;
+        private Brush _barHoverBand;
+        private Brush _scrollTrackBrush;
+        private Brush _scrollThumbBrush;
         private bool _pensInitialized;
         private bool _pensForLight;
+
+        private static SolidColorBrush WithAlpha(Brush src, byte alpha)
+        {
+            SolidColorBrush scb = src as SolidColorBrush;
+            Color c = scb != null ? scb.Color : Colors.Gray;
+            SolidColorBrush outB = new SolidColorBrush(Color.FromArgb(alpha, c.R, c.G, c.B));
+            outB.Freeze();
+            return outB;
+        }
 
         private void EnsurePens()
         {
             if (_pensInitialized && _pensForLight == Theme.IsLight) return;
             _gridPen = MakePen(Theme.GridLine, 1.0, null);
+            _baseLinePen = MakePen(Theme.BorderStrong, 1.0, null);
             _crosshairPen = MakePen(Theme.Crosshair, 1.0, null);
             _milestonePen = MakePen(Theme.MilestoneLine, 1.0, new double[] { 4.0, 4.0 });
             _avgPen = MakePen(Theme.Accent, 2.0, null);
             _p1Pen = MakePen(Theme.Blue, 2.0, null);
             _p01Pen = MakePen(Theme.Ok, 2.0, null);
+
+            byte barAlpha = Theme.IsLight ? (byte)228 : (byte)222;
+            byte dimAlpha = Theme.IsLight ? (byte)112 : (byte)102;
+            _barAvg = WithAlpha(Theme.Accent, barAlpha);
+            _barP1 = WithAlpha(Theme.Blue, barAlpha);
+            _barP01 = WithAlpha(Theme.Ok, barAlpha);
+            _barAvgDim = WithAlpha(Theme.Accent, dimAlpha);
+            _barP1Dim = WithAlpha(Theme.Blue, dimAlpha);
+            _barP01Dim = WithAlpha(Theme.Ok, dimAlpha);
+
+            _barHoverBand = new SolidColorBrush(Theme.IsLight ? Color.FromArgb(14, 17, 24, 39) : Color.FromArgb(16, 255, 255, 255));
+            _barHoverBand.Freeze();
+            _scrollTrackBrush = new SolidColorBrush(Theme.IsLight ? Color.FromArgb(24, 17, 24, 39) : Color.FromArgb(22, 255, 255, 255));
+            _scrollTrackBrush.Freeze();
+            _scrollThumbBrush = WithAlpha(Theme.ScrollThumb, 210);
+
             _pensForLight = Theme.IsLight;
             _pensInitialized = true;
         }
@@ -1062,11 +1188,17 @@ namespace CS2Log
         public TrendChartControl()
         {
             _tf = new Typeface(Theme.UiFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+            _numTf = new Typeface(Theme.UiFont, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
+            RenderOptions.SetClearTypeHint(this, ClearTypeHint.Enabled);
             Cursor = Cursors.Cross;
             ClipToBounds = true;
             MouseMove += OnChartMouseMove;
             MouseLeave += OnChartMouseLeave;
             MouseLeftButtonDown += OnChartMouseDown;
+            MouseLeftButtonUp += OnChartMouseUp;
+            MouseWheel += OnChartMouseWheel;
         }
 
         public void SetData(List<MatchRecord> items, List<Milestone> milestones)
@@ -1074,17 +1206,108 @@ namespace CS2Log
             Items = items ?? new List<MatchRecord>();
             Milestones = milestones ?? new List<Milestone>();
             _hoveredIdx = -1;
+            _barAutoStickRight = true;
             InvalidateVisual();
+        }
+
+        public void SetBarMode(bool isBar)
+        {
+            if (IsBarMode == isBar) return;
+            IsBarMode = isBar;
+            _hoveredIdx = -1;
+            _barAutoStickRight = true;
+            Cursor = isBar ? Cursors.Hand : Cursors.Cross;
+            InvalidateVisual();
+        }
+
+        private void OnChartMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            if (!IsBarMode || _barMaxScrollX <= 0.5) return;
+            double step = (e.Delta > 0 ? -1.0 : 1.0) * 110.0;
+            double next = Math.Max(0.0, Math.Min(_barMaxScrollX, _barScrollX + step));
+            if (Math.Abs(next - _barScrollX) > 0.5)
+            {
+                _barScrollX = next;
+                _hoveredIdx = -1;
+                if (HoverCleared != null) HoverCleared();
+                InvalidateVisual();
+            }
+            e.Handled = true;
         }
 
         private void OnChartMouseMove(object sender, MouseEventArgs e)
         {
-            if (_pointX.Count == 0 || Items.Count == 0)
+            Point pos = e.GetPosition(this);
+            if (_isDraggingScroll && _barMaxScrollX > 0.5 && !_scrollTrackRect.IsEmpty)
+            {
+                double trackSpan = Math.Max(1.0, _scrollTrackRect.Width - _scrollThumbRect.Width);
+                double dx = pos.X - _dragStartX;
+                double next = _dragStartScroll + (dx / trackSpan) * _barMaxScrollX;
+                _barScrollX = Math.Max(0.0, Math.Min(_barMaxScrollX, next));
+                InvalidateVisual();
+                return;
+            }
+
+            if (Items.Count == 0)
             {
                 if (HoverCleared != null) HoverCleared();
                 return;
             }
-            Point pos = e.GetPosition(this);
+
+            if (IsBarMode)
+            {
+                if (!_scrollTrackRect.IsEmpty && pos.Y >= _scrollTrackRect.Top - 4.0)
+                {
+                    if (_hoveredIdx != -1)
+                    {
+                        _hoveredIdx = -1;
+                        InvalidateVisual();
+                    }
+                    if (HoverCleared != null) HoverCleared();
+                    return;
+                }
+                if (pos.X < _lastChartLeft || pos.X > _lastChartRight)
+                {
+                    if (_hoveredIdx != -1)
+                    {
+                        _hoveredIdx = -1;
+                        InvalidateVisual();
+                    }
+                    if (HoverCleared != null) HoverCleared();
+                    return;
+                }
+                int hit = -1;
+                for (int i = 0; i < _barSlots.Count; i++)
+                {
+                    Rect r = _barSlots[i];
+                    if (pos.X >= r.Left && pos.X <= r.Right && pos.Y >= r.Top && pos.Y <= r.Bottom)
+                    {
+                        hit = i;
+                        break;
+                    }
+                }
+                if (hit != _hoveredIdx)
+                {
+                    _hoveredIdx = hit;
+                    InvalidateVisual();
+                }
+                if (hit < 0 || hit >= Items.Count)
+                {
+                    if (HoverCleared != null) HoverCleared();
+                }
+                else if (MatchHovered != null)
+                {
+                    double centerX = _barSlots[hit].Left + _barSlots[hit].Width * 0.5;
+                    MatchHovered(Items[hit], centerX, pos.Y);
+                }
+                return;
+            }
+
+            if (_pointX.Count == 0)
+            {
+                if (HoverCleared != null) HoverCleared();
+                return;
+            }
             int best = -1;
             double bestDist = double.MaxValue;
             for (int i = 0; i < _pointX.Count; i++)
@@ -1113,6 +1336,11 @@ namespace CS2Log
 
         private void OnChartMouseLeave(object sender, MouseEventArgs e)
         {
+            if (_isDraggingScroll)
+            {
+                _isDraggingScroll = false;
+                ReleaseMouseCapture();
+            }
             if (_hoveredIdx != -1)
             {
                 _hoveredIdx = -1;
@@ -1123,16 +1351,55 @@ namespace CS2Log
 
         private void OnChartMouseDown(object sender, MouseButtonEventArgs e)
         {
+            Point pos = e.GetPosition(this);
+            if (IsBarMode && _barMaxScrollX > 0.5 && !_scrollTrackRect.IsEmpty && pos.Y >= _scrollTrackRect.Top - 5.0)
+            {
+                if (_scrollThumbRect.Contains(pos))
+                {
+                    _isDraggingScroll = true;
+                    _dragStartX = pos.X;
+                    _dragStartScroll = _barScrollX;
+                    CaptureMouse();
+                }
+                else
+                {
+                    double trackSpan = Math.Max(1.0, _scrollTrackRect.Width - _scrollThumbRect.Width);
+                    double ratio = (pos.X - _scrollTrackRect.Left - _scrollThumbRect.Width * 0.5) / trackSpan;
+                    _barScrollX = Math.Max(0.0, Math.Min(_barMaxScrollX, ratio * _barMaxScrollX));
+                    _isDraggingScroll = true;
+                    _dragStartX = pos.X;
+                    _dragStartScroll = _barScrollX;
+                    CaptureMouse();
+                    InvalidateVisual();
+                }
+                return;
+            }
             if (_hoveredIdx >= 0 && _hoveredIdx < Items.Count && MatchClicked != null)
             {
                 MatchClicked(Items[_hoveredIdx]);
             }
         }
 
+        private void OnChartMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (_isDraggingScroll)
+            {
+                _isDraggingScroll = false;
+                ReleaseMouseCapture();
+            }
+        }
+
 #pragma warning disable 0618
         private FormattedText MakeFt(string text, double size, Brush brush)
         {
-            return new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _tf, size, brush);
+            TextFormattingMode fm = Theme.GetDpiScale(this) >= 1.20 ? TextFormattingMode.Ideal : TextFormattingMode.Display;
+            return new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _tf, size, brush, null, fm);
+        }
+
+        private FormattedText MakeNumFt(string text, double size, Brush brush)
+        {
+            TextFormattingMode fm = Theme.GetDpiScale(this) >= 1.20 ? TextFormattingMode.Ideal : TextFormattingMode.Display;
+            return new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _numTf, size, brush, null, fm);
         }
 #pragma warning restore 0618
 
@@ -1145,6 +1412,9 @@ namespace CS2Log
             EnsurePens();
             dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
             _pointX.Clear();
+            _barSlots.Clear();
+            _scrollTrackRect = Rect.Empty;
+            _scrollThumbRect = Rect.Empty;
 
             if (Items == null || Items.Count == 0)
             {
@@ -1153,6 +1423,24 @@ namespace CS2Log
                 return;
             }
 
+            if (!ShowAvg && !ShowP1 && !ShowP01)
+            {
+                FormattedText noneFt = MakeFt("请至少勾选一项帧率指标", 13, Theme.TextMuted);
+                dc.DrawText(noneFt, new Point((w - noneFt.Width) / 2.0, (h - noneFt.Height) / 2.0));
+                return;
+            }
+
+            if (IsBarMode)
+            {
+                RenderBarChart(dc, w, h);
+                return;
+            }
+
+            RenderLineChart(dc, w, h);
+        }
+
+        private void RenderLineChart(DrawingContext dc, double w, double h)
+        {
             double padLeft = 50.0;
             double padRight = 20.0;
             double padTop = 22.0;
@@ -1160,6 +1448,9 @@ namespace CS2Log
             double cw = w - padLeft - padRight;
             double ch = h - padTop - padBottom;
             if (cw <= 10 || ch <= 10) return;
+            _lastChartLeft = padLeft;
+            _lastChartRight = w - padRight;
+            _barMaxScrollX = 0.0;
 
             double rawMin = double.MaxValue;
             double rawMax = double.MinValue;
@@ -1211,105 +1502,43 @@ namespace CS2Log
             {
                 double v = yMin + (yRange * i) / steps;
                 double y = Math.Round(padTop + ch - ((v - yMin) / yRange) * ch) + 0.5;
-                dc.DrawLine(_gridPen, new Point(padLeft, y), new Point(w - padRight, y));
-                FormattedText ft = MakeFt(Math.Round(v).ToString("F0", CultureInfo.InvariantCulture), 12, Theme.TextMuted);
+                dc.DrawLine(i == 0 ? _baseLinePen : _gridPen, new Point(padLeft, y), new Point(w - padRight, y));
+                FormattedText ft = MakeNumFt(Math.Round(v).ToString("F0", CultureInfo.InvariantCulture), 11.5, Theme.TextMuted);
                 dc.DrawText(ft, new Point(padLeft - 8.0 - ft.Width, y - ft.Height / 2.0));
             }
 
-            int xTicks = Math.Min(6, count);
-            for (int t = 0; t < xTicks; t++)
+            bool lineSameDay = false;
+            for (int i = 1; i < count; i++)
             {
-                int idx = xTicks == 1 ? 0 : (int)Math.Round((t * (count - 1)) / (double)(xTicks - 1));
-                string ea = Items[idx].ended_at ?? "";
-                string label = ea.Length >= 10 ? ea.Substring(5, 5) : ea;
-                FormattedText ft = MakeFt(label, 12, Theme.TextMuted);
-                dc.DrawText(ft, new Point(xs[idx] - ft.Width / 2.0, h - padBottom + 10.0));
+                string a = Items[i - 1].ended_at ?? "";
+                string b = Items[i].ended_at ?? "";
+                if (a.Length >= 10 && b.Length >= 10 && string.Equals(a.Substring(0, 10), b.Substring(0, 10), StringComparison.Ordinal))
+                {
+                    lineSameDay = true;
+                    break;
+                }
             }
-
-            string[] matchTimes = new string[count];
+            double avgStepW = count > 1 ? (cw / (count - 1)) : cw;
+            bool lineShowTime = lineSameDay && avgStepW >= 82.0;
+            double lastLineLblRight = double.MinValue;
             for (int i = 0; i < count; i++)
             {
-                matchTimes[i] = StatsStore.NormalizeMilestoneTime(Items[i].ended_at ?? "");
+                string ea = Items[i].ended_at ?? "";
+                string label = lineShowTime && ea.Length >= 16
+                    ? ea.Substring(5, 11)
+                    : (ea.Length >= 10 ? ea.Substring(5, 5) : ea);
+                FormattedText ft = MakeNumFt(label, 11.0, Theme.TextMuted);
+                double xl = xs[i] - ft.Width / 2.0;
+                if (xl < padLeft - 6.0) xl = padLeft - 6.0;
+                if (xl + ft.Width > w - padRight + 6.0) xl = w - padRight + 6.0 - ft.Width;
+                if (xl >= lastLineLblRight + 10.0)
+                {
+                    dc.DrawText(ft, new Point(xl, h - padBottom + 10.0));
+                    lastLineLblRight = xl + ft.Width;
+                }
             }
 
-            List<Milestone> validMs = new List<Milestone>();
-            for (int mi = 0; mi < Milestones.Count; mi++)
-            {
-                Milestone ms = Milestones[mi];
-                if (string.IsNullOrEmpty(ms.event_date)) continue;
-                string msTime = StatsStore.NormalizeMilestoneTime(ms.event_date);
-                if (string.Compare(msTime, matchTimes[0], StringComparison.Ordinal) < 0 ||
-                    string.Compare(msTime, matchTimes[count - 1], StringComparison.Ordinal) > 0)
-                {
-                    continue;
-                }
-                validMs.Add(ms);
-            }
-            validMs.Sort(delegate(Milestone a, Milestone b)
-            {
-                int c = string.Compare(StatsStore.NormalizeMilestoneTime(a.event_date), StatsStore.NormalizeMilestoneTime(b.event_date), StringComparison.Ordinal);
-                return c != 0 ? c : a.id.CompareTo(b.id);
-            });
-
-            List<Rect> placedLabels = new List<Rect>();
-            for (int mi = 0; mi < validMs.Count; mi++)
-            {
-                Milestone ms = validMs[mi];
-                string msTime = StatsStore.NormalizeMilestoneTime(ms.event_date);
-                int idx = -1;
-                for (int i = 0; i < count; i++)
-                {
-                    if (string.Compare(matchTimes[i], msTime, StringComparison.Ordinal) >= 0)
-                    {
-                        idx = i;
-                        break;
-                    }
-                }
-                if (idx < 0) continue;
-
-                double rawX;
-                if (string.Equals(matchTimes[idx], msTime, StringComparison.Ordinal) || idx == 0)
-                {
-                    rawX = xs[idx];
-                }
-                else
-                {
-                    rawX = (xs[idx - 1] + xs[idx]) / 2.0;
-                }
-
-                double x = Math.Round(rawX) + 0.5;
-                dc.DrawLine(_milestonePen, new Point(x, padTop), new Point(x, padTop + ch));
-
-                FormattedText ft = MakeFt(ms.title ?? "", 11, Theme.Accent);
-                double tx = x > w - 120 ? x - 5.0 - ft.Width : x + 5.0;
-                double ty = padTop + 2.0;
-                double lh = Math.Max(14.0, ft.Height + 1.0);
-                for (int attempt = 0; attempt < 8; attempt++)
-                {
-                    Rect cand = new Rect(tx - 2.0, ty, ft.Width + 4.0, lh);
-                    bool hit = false;
-                    for (int pi = 0; pi < placedLabels.Count; pi++)
-                    {
-                        if (placedLabels[pi].IntersectsWith(cand))
-                        {
-                            hit = true;
-                            break;
-                        }
-                    }
-                    if (!hit)
-                    {
-                        placedLabels.Add(cand);
-                        break;
-                    }
-                    ty += lh + 2.0;
-                    if (ty + lh > padTop + ch - 4.0)
-                    {
-                        ty = padTop + 2.0;
-                        break;
-                    }
-                }
-                dc.DrawText(ft, new Point(tx, ty));
-            }
+            DrawMilestones(dc, xs, null, count, padLeft, w - padRight, padTop, ch, false);
 
             if (ShowAvg) DrawSeries(dc, xs, yMin, yRange, padTop, ch, _avgPen, delegate(MatchRecord d) { return (double?)d.avg_fps; });
             if (ShowP1) DrawSeries(dc, xs, yMin, yRange, padTop, ch, _p1Pen, delegate(MatchRecord d) { return (double?)d.p1_fps; });
@@ -1354,6 +1583,312 @@ namespace CS2Log
                 {
                     dc.DrawEllipse(Theme.Ok, null, new Point(xs[_hoveredIdx], YOf(d.p01_fps_est.Value, yMin, yRange, padTop, ch)), 4.5, 4.5);
                 }
+            }
+        }
+
+        private void RenderBarChart(DrawingContext dc, double w, double h)
+        {
+            int count = Items.Count;
+            double padLeft = 50.0;
+            double padRight = 20.0;
+            double padTop = 26.0;
+            double cw = w - padLeft - padRight;
+            if (cw <= 10) return;
+
+            int activeSeries = (ShowAvg ? 1 : 0) + (ShowP1 ? 1 : 0) + (ShowP01 ? 1 : 0);
+            double minSlotW = activeSeries == 3 ? 52.0 : (activeSeries == 2 ? 42.0 : 34.0);
+            double slotW = Math.Max(minSlotW, cw / Math.Max(1, count));
+            double contentW = slotW * count;
+            bool needScroll = contentW > cw + 1.0;
+
+            double padBottom = needScroll ? 44.0 : 34.0;
+            double ch = h - padTop - padBottom;
+            if (ch <= 10) return;
+
+            _lastChartLeft = padLeft;
+            _lastChartRight = w - padRight;
+            _barMaxScrollX = needScroll ? (contentW - cw) : 0.0;
+            if (_barAutoStickRight)
+            {
+                _barScrollX = _barMaxScrollX;
+                _barAutoStickRight = false;
+            }
+            if (_barScrollX < 0.0) _barScrollX = 0.0;
+            if (_barScrollX > _barMaxScrollX) _barScrollX = _barMaxScrollX;
+
+            double rawMax = 0.0;
+            for (int i = 0; i < count; i++)
+            {
+                MatchRecord d = Items[i];
+                if (ShowAvg && d.avg_fps > rawMax) rawMax = d.avg_fps;
+                if (ShowP1 && d.p1_fps > rawMax) rawMax = d.p1_fps;
+                if (ShowP01 && d.p01_fps_est.HasValue && d.p01_fps_est.Value > rawMax) rawMax = d.p01_fps_est.Value;
+            }
+            if (rawMax <= 0.0) rawMax = 600.0;
+
+            double yMin = 0.0;
+            double yMax = Math.Ceiling((rawMax * 1.12) / 50.0) * 50.0;
+            double yRange = Math.Max(100.0, yMax);
+
+            int steps = 4;
+            for (int i = 0; i <= steps; i++)
+            {
+                double v = (yRange * i) / steps;
+                double y = Math.Round(padTop + ch - (v / yRange) * ch) + 0.5;
+                dc.DrawLine(i == 0 ? _baseLinePen : _gridPen, new Point(padLeft, y), new Point(w - padRight, y));
+                FormattedText ft = MakeNumFt(Math.Round(v).ToString("F0", CultureInfo.InvariantCulture), 11.5, Theme.TextMuted);
+                dc.DrawText(ft, new Point(padLeft - 8.0 - ft.Width, y - ft.Height / 2.0));
+            }
+
+            double barGap = activeSeries >= 3 ? 4.0 : 5.0;
+            double groupMaxW = Math.Min(slotW * 0.76, activeSeries * 22.0 + (activeSeries - 1) * barGap);
+            double barW = Math.Max(6.0, Math.Floor((groupMaxW - (activeSeries - 1) * barGap) / activeSeries));
+            double groupW = activeSeries * barW + (activeSeries - 1) * barGap;
+            double baseY = Math.Round(padTop + ch);
+
+            int visibleCount = Math.Max(1, (int)Math.Floor(cw / slotW));
+            bool showBarLabels = visibleCount <= 12 && barW >= 14.0;
+            bool hasSameDay = false;
+            for (int i = 1; i < count; i++)
+            {
+                string a = Items[i - 1].ended_at ?? "";
+                string b = Items[i].ended_at ?? "";
+                if (a.Length >= 10 && b.Length >= 10 && string.Equals(a.Substring(0, 10), b.Substring(0, 10), StringComparison.Ordinal))
+                {
+                    hasSameDay = true;
+                    break;
+                }
+            }
+            bool showTimeInX = hasSameDay && slotW >= 82.0;
+
+            double[] slotLefts = new double[count];
+            double[] centers = new double[count];
+            for (int i = 0; i < count; i++)
+            {
+                double sl = padLeft + i * slotW - _barScrollX;
+                slotLefts[i] = sl;
+                centers[i] = sl + slotW * 0.5;
+                _barSlots.Add(new Rect(sl, padTop, slotW, ch));
+            }
+
+            RectangleGeometry clipGeo = new RectangleGeometry(new Rect(padLeft, padTop - 20.0, cw, ch + 52.0));
+            clipGeo.Freeze();
+            dc.PushClip(clipGeo);
+
+            DrawMilestones(dc, centers, slotLefts, count, padLeft, w - padRight, padTop, ch, true);
+
+            double lastLabelRight = double.MinValue;
+            for (int i = 0; i < count; i++)
+            {
+                double sl = slotLefts[i];
+                if (sl + slotW < padLeft - 4.0 || sl > w - padRight + 4.0) continue;
+
+                MatchRecord d = Items[i];
+                bool isHover = (_hoveredIdx == i);
+                bool isDim = (_hoveredIdx >= 0 && !isHover);
+
+                if (isHover)
+                {
+                    double bandPad = Math.Max(3.0, (slotW - groupW) * 0.3);
+                    Rect band = new Rect(sl + bandPad, padTop + 2.0, Math.Max(4.0, slotW - bandPad * 2.0), Math.Max(4.0, ch - 2.0));
+                    dc.DrawRoundedRectangle(_barHoverBand, null, band, 4.0, 4.0);
+                }
+
+                double gx = Math.Round(sl + (slotW - groupW) * 0.5);
+                int bi = 0;
+                for (int sIdx = 0; sIdx < 3; sIdx++)
+                {
+                    double? val = null;
+                    Brush fill = null;
+                    bool isBadP01 = false;
+                    if (sIdx == 0)
+                    {
+                        if (!ShowAvg) continue;
+                        if (d.avg_fps > 0) val = d.avg_fps;
+                        fill = isHover ? Theme.Accent : (isDim ? _barAvgDim : _barAvg);
+                    }
+                    else if (sIdx == 1)
+                    {
+                        if (!ShowP1) continue;
+                        if (d.p1_fps > 0) val = d.p1_fps;
+                        fill = isHover ? Theme.Blue : (isDim ? _barP1Dim : _barP1);
+                    }
+                    else
+                    {
+                        if (!ShowP01) continue;
+                        if (d.p01_fps_est.HasValue && d.p01_fps_est.Value > 0) val = d.p01_fps_est.Value;
+                        fill = isHover ? Theme.Ok : (isDim ? _barP01Dim : _barP01);
+                        isBadP01 = (d.health_status == "bad");
+                    }
+
+                    double bx = gx + bi * (barW + barGap);
+                    bi++;
+
+                    if (!val.HasValue || val.Value <= 0) continue;
+
+                    double topY = Math.Round(YOf(val.Value, yMin, yRange, padTop, ch));
+                    double bh = Math.Max(2.0, baseY - topY);
+                    DrawTopRoundedBar(dc, fill, bx, topY, barW, bh, Math.Min(2.5, barW * 0.25));
+
+                    if (showBarLabels)
+                    {
+                        string numTxt = Math.Round(val.Value).ToString("F0", CultureInfo.InvariantCulture);
+                        Brush numBrush = isHover ? Theme.Text : Theme.TextSec;
+                        FormattedText vFt = MakeNumFt(numTxt, barW >= 20.0 ? 10.5 : 9.5, numBrush);
+                        double vx = bx + (barW - vFt.Width) * 0.5;
+                        double vy = Math.Max(padTop - 15.0, topY - vFt.Height - 3.0);
+                        dc.DrawText(vFt, new Point(vx, vy));
+                    }
+                }
+
+                string ea = d.ended_at ?? "";
+                string xLbl = showTimeInX && ea.Length >= 16
+                    ? ea.Substring(5, 11)
+                    : (ea.Length >= 10 ? ea.Substring(5, 5) : ea);
+                FormattedText xFt = MakeNumFt(xLbl, 11.0, isHover ? Theme.Text : Theme.TextMuted);
+                double xl = centers[i] - xFt.Width * 0.5;
+                if (xl >= lastLabelRight + 8.0)
+                {
+                    dc.DrawText(xFt, new Point(xl, baseY + 8.0));
+                    lastLabelRight = xl + xFt.Width;
+                }
+            }
+
+            dc.Pop();
+
+            if (needScroll)
+            {
+                double trackY = h - 9.0;
+                double trackH = 4.0;
+                _scrollTrackRect = new Rect(padLeft, trackY, cw, trackH);
+                double thumbW = Math.Max(36.0, cw * (cw / contentW));
+                double thumbX = padLeft + (_barMaxScrollX > 0.0 ? (_barScrollX / _barMaxScrollX) * (cw - thumbW) : 0.0);
+                _scrollThumbRect = new Rect(thumbX, trackY, thumbW, trackH);
+                dc.DrawRoundedRectangle(_scrollTrackBrush, null, _scrollTrackRect, 2.0, 2.0);
+                dc.DrawRoundedRectangle(_scrollThumbBrush, null, _scrollThumbRect, 2.0, 2.0);
+            }
+        }
+
+        private static void DrawTopRoundedBar(DrawingContext dc, Brush fill, double x, double y, double w, double h, double r)
+        {
+            if (r <= 0.5 || h <= r * 2.0)
+            {
+                dc.DrawRectangle(fill, null, new Rect(x, y, w, h));
+                return;
+            }
+            StreamGeometry geo = new StreamGeometry();
+            using (StreamGeometryContext ctx = geo.Open())
+            {
+                ctx.BeginFigure(new Point(x, y + h), true, true);
+                ctx.LineTo(new Point(x, y + r), false, false);
+                ctx.ArcTo(new Point(x + r, y), new Size(r, r), 0, false, SweepDirection.Clockwise, false, false);
+                ctx.LineTo(new Point(x + w - r, y), false, false);
+                ctx.ArcTo(new Point(x + w, y + r), new Size(r, r), 0, false, SweepDirection.Clockwise, false, false);
+                ctx.LineTo(new Point(x + w, y + h), false, false);
+            }
+            geo.Freeze();
+            dc.DrawGeometry(fill, null, geo);
+        }
+
+        private void DrawMilestones(DrawingContext dc, double[] xs, double[] slotLefts, int count, double leftBound, double rightBound, double padTop, double ch, bool isBar)
+        {
+            string[] matchTimes = new string[count];
+            for (int i = 0; i < count; i++)
+            {
+                matchTimes[i] = StatsStore.NormalizeMilestoneTime(Items[i].ended_at ?? "");
+            }
+
+            string nowTime = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            List<Milestone> validMs = new List<Milestone>();
+            for (int mi = 0; mi < Milestones.Count; mi++)
+            {
+                Milestone ms = Milestones[mi];
+                if (string.IsNullOrEmpty(ms.event_date)) continue;
+                string msTime = StatsStore.NormalizeMilestoneTime(ms.event_date);
+                if (string.Compare(msTime, matchTimes[0], StringComparison.Ordinal) < 0 ||
+                    string.Compare(msTime, nowTime, StringComparison.Ordinal) > 0)
+                {
+                    continue;
+                }
+                validMs.Add(ms);
+            }
+            validMs.Sort(delegate(Milestone a, Milestone b)
+            {
+                int c = string.Compare(StatsStore.NormalizeMilestoneTime(a.event_date), StatsStore.NormalizeMilestoneTime(b.event_date), StringComparison.Ordinal);
+                return c != 0 ? c : a.id.CompareTo(b.id);
+            });
+
+            List<Rect> placedLabels = new List<Rect>();
+            for (int mi = 0; mi < validMs.Count; mi++)
+            {
+                Milestone ms = validMs[mi];
+                string msTime = StatsStore.NormalizeMilestoneTime(ms.event_date);
+                int idx = -1;
+                for (int i = 0; i < count; i++)
+                {
+                    if (string.Compare(matchTimes[i], msTime, StringComparison.Ordinal) >= 0)
+                    {
+                        idx = i;
+                        break;
+                    }
+                }
+
+                double rawX;
+                if (idx < 0)
+                {
+                    // Milestone occurred after the latest plotted match (within current range): pin near right edge
+                    rawX = isBar && slotLefts != null
+                        ? Math.Min(rightBound - 6.0, slotLefts[count - 1] + (count > 1 ? (slotLefts[1] - slotLefts[0]) : (rightBound - leftBound)) - 4.0)
+                        : (rightBound - 6.0);
+                }
+                else if (isBar && slotLefts != null)
+                {
+                    rawX = slotLefts[idx];
+                }
+                else if (string.Equals(matchTimes[idx], msTime, StringComparison.Ordinal) || idx == 0)
+                {
+                    rawX = xs[idx];
+                }
+                else
+                {
+                    rawX = (xs[idx - 1] + xs[idx]) / 2.0;
+                }
+
+                if (rawX < leftBound - 2.0 || rawX > rightBound + 2.0) continue;
+
+                double x = Math.Round(rawX) + 0.5;
+                dc.DrawLine(_milestonePen, new Point(x, padTop), new Point(x, padTop + ch));
+
+                FormattedText ft = MakeFt(ms.title ?? "", 11, Theme.Accent);
+                double tx = x > rightBound - 110.0 ? x - 6.0 - ft.Width : x + 6.0;
+                double ty = padTop + 6.0;
+                double lh = Math.Max(15.0, ft.Height + 2.0);
+                for (int attempt = 0; attempt < 8; attempt++)
+                {
+                    Rect cand = new Rect(tx - 3.0, ty - 1.0, ft.Width + 6.0, lh);
+                    bool hit = false;
+                    for (int pi = 0; pi < placedLabels.Count; pi++)
+                    {
+                        if (placedLabels[pi].IntersectsWith(cand))
+                        {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (!hit)
+                    {
+                        placedLabels.Add(cand);
+                        break;
+                    }
+                    ty += lh + 2.0;
+                    if (ty + lh > padTop + ch - 4.0)
+                    {
+                        ty = padTop + 6.0;
+                        break;
+                    }
+                }
+                dc.DrawRoundedRectangle(Theme.Surface, null, new Rect(tx - 3.0, ty - 1.0, ft.Width + 6.0, ft.Height + 2.0), 2.0, 2.0);
+                dc.DrawText(ft, new Point(tx, ty));
             }
         }
 
@@ -1454,6 +1989,7 @@ namespace CS2Log
         private Button _segMax1s95;
         private Button _segAvg;
         private StackPanel _vprofBarsPanel;
+        private Grid _netDirHeader;
         private StackPanel _netDirRows;
         private Grid _envKvGrid;
         private StackPanel _recentRows;
@@ -1470,6 +2006,8 @@ namespace CS2Log
         private ComboBox _trMode;
         private ComboBox _trDays;
         private TextBlock _chartTitle;
+        private Button _chartTypeLineBtn;
+        private Button _chartTypeBarBtn;
         private TrendChartControl _trendChart;
         private Border _chartTooltip;
         private StackPanel _chartTooltipContent;
@@ -1623,13 +2161,14 @@ namespace CS2Log
             Grid inner = new Grid();
             inner.MaxWidth = 1180;
             inner.Margin = new Thickness(24, 0, 24, 0);
-            inner.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             inner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             inner.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            inner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             // Brand
             StackPanel brand = new StackPanel();
             brand.Orientation = Orientation.Horizontal;
+            brand.HorizontalAlignment = HorizontalAlignment.Left;
             brand.VerticalAlignment = VerticalAlignment.Center;
             brand.Cursor = Cursors.Hand;
             brand.Background = Brushes.Transparent;
@@ -1681,7 +2220,7 @@ namespace CS2Log
             tabs.VerticalAlignment = VerticalAlignment.Stretch;
 
             _tabBtnReport = CreateTabBtn("战报", "report");
-            _tabBtnTrends = CreateTabBtn("趋势", "trends");
+            _tabBtnTrends = CreateTabBtn("统计", "trends");
             _tabBtnMatches = CreateTabBtn("对局", "matches");
             tabs.Children.Add(_tabBtnReport);
             tabs.Children.Add(_tabBtnTrends);
@@ -1692,6 +2231,7 @@ namespace CS2Log
             // Right actions
             StackPanel actions = new StackPanel();
             actions.Orientation = Orientation.Horizontal;
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
             actions.VerticalAlignment = VerticalAlignment.Center;
 
             _accountSelect = new ComboBox();
@@ -2296,15 +2836,15 @@ namespace CS2Log
             kpiStrip.Child = kpiGrid;
             panel.Children.Add(kpiStrip);
 
-            // 3-Column Match Quick Summary (aligned to the 3x2 Current Host grid below)
+            // 3-Column Match Quick Summary (aligned horizontally to KPI card content padding)
             Border qsBorder = new Border();
-            qsBorder.Padding = new Thickness(2, 9, 2, 9);
-            qsBorder.Margin = new Thickness(0, 4, 0, 0);
+            qsBorder.Padding = new Thickness(24, 12, 24, 12);
+            qsBorder.Margin = new Thickness(0, 6, 0, 0);
             _quickSummaryGrid = new Grid();
             _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
             _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
             _quickSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             qsBorder.Child = _quickSummaryGrid;
             panel.Children.Add(qsBorder);
@@ -2313,13 +2853,14 @@ namespace CS2Log
             _hostSection = new Border();
             Theme.Bind(_hostSection, Border.BorderBrushProperty, "BorderBrush");
             _hostSection.BorderThickness = new Thickness(0, 1, 0, 1);
-            _hostSection.Padding = new Thickness(2, 10, 2, 10);
+            _hostSection.Margin = new Thickness(0, 6, 0, 0);
+            _hostSection.Padding = new Thickness(24, 14, 24, 14);
 
             StackPanel hostSp = new StackPanel();
-            Grid hostHead = new Grid { Margin = new Thickness(0, 0, 0, 7) };
+            Grid hostHead = new Grid { Margin = new Thickness(0, 0, 0, 9) };
             hostHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             hostHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            TextBlock hostTitle = Theme.MakeBoundText("当前主机", 13, "TextSecBrush", FontWeights.Bold);
+            TextBlock hostTitle = Theme.MakeBoundText("当前主机", 12, "TextMutedBrush", FontWeights.Bold);
             Grid.SetColumn(hostTitle, 0);
             hostHead.Children.Add(hostTitle);
             TextBlock hostNote = Theme.MakeBoundText("当前机器配置（非历史局快照）", 12, "TextMutedBrush", FontWeights.Normal);
@@ -2330,12 +2871,12 @@ namespace CS2Log
 
             Grid hostGrid = new Grid();
             hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
             hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
+            hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
             hostGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             hostGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            hostGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(9) });
+            hostGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(11) });
             hostGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             hostGrid.Children.Add(MakeHostCell(0, 0, "处理器", out _hwCpuVal, false));
@@ -2352,7 +2893,7 @@ namespace CS2Log
             // Pro Bar
             StackPanel proBar = new StackPanel();
             proBar.Orientation = Orientation.Horizontal;
-            proBar.Margin = new Thickness(0, 10, 0, 0);
+            proBar.Margin = new Thickness(0, 14, 0, 0);
 
             Button btnTogglePro = new Button();
             btnTogglePro.Style = Theme.GetStyle("GhostBtn");
@@ -2404,15 +2945,15 @@ namespace CS2Log
             _proDetailsGrid = new Grid();
             _proDetailsGrid.Margin = new Thickness(0, 20, 0, 0);
             _proDetailsGrid.Visibility = Visibility.Collapsed;
-            _proDetailsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
-            _proDetailsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
-            _proDetailsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.85, GridUnitType.Star) });
+            _proDetailsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.12, GridUnitType.Star) });
+            _proDetailsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+            _proDetailsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.88, GridUnitType.Star) });
 
             Border proTopLine = new Border
             {
                 BorderThickness = new Thickness(0, 1, 0, 0),
-                Padding = new Thickness(0, 20, 0, 0),
-                Margin = new Thickness(0, 20, 0, 0)
+                Padding = new Thickness(0, 20, 0, 18),
+                Margin = new Thickness(0, 18, 0, 0)
             };
             Theme.Bind(proTopLine, Border.BorderBrushProperty, "BorderBrush");
 
@@ -2429,7 +2970,7 @@ namespace CS2Log
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(2)
             };
-            Theme.Bind(segWrap, Border.BackgroundProperty, "SurfaceBrush");
+            Theme.Bind(segWrap, Border.BackgroundProperty, "SegTrackBgBrush");
             Theme.Bind(segWrap, Border.BorderBrushProperty, "BorderBrush");
             StackPanel segRow = new StackPanel { Orientation = Orientation.Horizontal };
             _segMax1s50 = MakeSegBtn("每秒最慢帧", "max1s_p50_ms");
@@ -2467,8 +3008,8 @@ namespace CS2Log
             netHeadRow.Children.Add(netTitle);
             rightCol.Children.Add(netHeadRow);
 
-            Grid netHead = MakeNetDirRow("方向", "丢包", "乱序", "抖动 <1ms", "TextMutedBrush", true);
-            rightCol.Children.Add(netHead);
+            _netDirHeader = MakeNetDirRow("方向", "丢包", "乱序", "抖动 <1ms", "TextMutedBrush", true);
+            rightCol.Children.Add(_netDirHeader);
             _netDirRows = new StackPanel { Margin = new Thickness(0, 0, 0, 18) };
             rightCol.Children.Add(_netDirRows);
 
@@ -2593,7 +3134,7 @@ namespace CS2Log
 
             StackPanel filters = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _trMap = new ComboBox { MinWidth = 148, Margin = new Thickness(0, 0, 10, 0) };
-            _trMap.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { if (!_suppressTrendEvents) LoadTrendsTab(); };
+            _trMap.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { if (!_suppressTrendEvents) { SyncTrendFilters("map"); LoadTrendsTab(); } };
 
             _trMode = new ComboBox { MinWidth = 144, Margin = new Thickness(0, 0, 10, 0) };
             _trMode.Items.Add(new ComboOption { Value = "", Label = "全部联机与离线" });
@@ -2602,7 +3143,7 @@ namespace CS2Log
             _trMode.Items.Add(new ComboOption { Value = "short_online", Label = "仅短局 (<10分钟)" });
             _trMode.Items.Add(new ComboOption { Value = "offline", Label = "仅离线" });
             _trMode.SelectedIndex = 1;
-            _trMode.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { if (!_suppressTrendEvents) LoadTrendsTab(); };
+            _trMode.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { if (!_suppressTrendEvents) { SyncTrendFilters("mode"); LoadTrendsTab(); } };
 
             _trDays = new ComboBox { MinWidth = 104 };
             _trDays.Items.Add(new ComboOption { Value = "7", Label = "近 7 天" });
@@ -2610,7 +3151,7 @@ namespace CS2Log
             _trDays.Items.Add(new ComboOption { Value = "90", Label = "近 90 天" });
             _trDays.Items.Add(new ComboOption { Value = "", Label = "全部记录" });
             _trDays.SelectedIndex = 1;
-            _trDays.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { if (!_suppressTrendEvents) LoadTrendsTab(); };
+            _trDays.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { if (!_suppressTrendEvents) { SyncTrendFilters("days"); LoadTrendsTab(); } };
 
             filters.Children.Add(_trMap);
             filters.Children.Add(_trMode);
@@ -2639,19 +3180,45 @@ namespace CS2Log
             chartHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             chartHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            _chartTitle = Theme.MakeBoundText("帧率趋势", 18, "TextBrush", FontWeights.Bold);
+            _chartTitle = Theme.MakeBoundText("帧率统计", 18, "TextBrush", FontWeights.Bold);
             chartHead.Children.Add(_chartTitle);
 
             StackPanel legend = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             legend.Children.Add(MakeLegendCheck("平均帧", "AccentBrush", null, delegate(bool on) { _trendChart.ShowAvg = on; _trendChart.InvalidateVisual(); }));
             legend.Children.Add(MakeLegendCheck("1% Low", "BlueBrush", null, delegate(bool on) { _trendChart.ShowP1 = on; _trendChart.InvalidateVisual(); }));
             legend.Children.Add(MakeLegendCheck("0.1% Low", "OkBrush", Theme.LowFpsToolTip, delegate(bool on) { _trendChart.ShowP01 = on; _trendChart.InvalidateVisual(); }));
+
+            Border legSep = new Border { Width = 1, Height = 14, Margin = new Thickness(14, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center };
+            Theme.Bind(legSep, Border.BackgroundProperty, "BorderBrush");
+            legend.Children.Add(legSep);
+
+            Border chartSegWrap = new Border
+            {
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(2),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Theme.Bind(chartSegWrap, Border.BackgroundProperty, "SegTrackBgBrush");
+            Theme.Bind(chartSegWrap, Border.BorderBrushProperty, "BorderBrush");
+            StackPanel chartSegRow = new StackPanel { Orientation = Orientation.Horizontal };
+            _chartTypeLineBtn = new Button { Content = "折线", Style = Theme.GetStyle("SegBtn"), Height = 24, Padding = new Thickness(10, 0, 10, 0) };
+            _chartTypeBarBtn = new Button { Content = "柱状", Style = Theme.GetStyle("SegBtn"), Height = 24, Padding = new Thickness(10, 0, 10, 0) };
+            _chartTypeLineBtn.Click += delegate(object s, RoutedEventArgs e) { SetTrendChartMode(false, true); };
+            _chartTypeBarBtn.Click += delegate(object s, RoutedEventArgs e) { SetTrendChartMode(true, true); };
+            chartSegRow.Children.Add(_chartTypeLineBtn);
+            chartSegRow.Children.Add(_chartTypeBarBtn);
+            chartSegWrap.Child = chartSegRow;
+            legend.Children.Add(chartSegWrap);
+
             Grid.SetColumn(legend, 1);
             chartHead.Children.Add(legend);
             chartSp.Children.Add(chartHead);
 
-            _chartWrap = new Grid { Height = 320 };
+            _chartWrap = new Grid { Height = 268 };
             _trendChart = new TrendChartControl();
+            bool savedBar = !string.Equals(_core.Store.GetSetting("trend_chart_mode", "bar"), "line", StringComparison.OrdinalIgnoreCase);
+            SetTrendChartMode(savedBar, false);
             _trendChart.MatchHovered += OnTrendMatchHovered;
             _trendChart.HoverCleared += delegate() { _chartTooltip.Visibility = Visibility.Collapsed; };
             _trendChart.MatchClicked += delegate(MatchRecord m)
@@ -2686,14 +3253,14 @@ namespace CS2Log
             Border compareWrap = new Border
             {
                 BorderThickness = new Thickness(0, 1, 0, 0),
-                Margin = new Thickness(0, 24, 0, 0),
-                Padding = new Thickness(0, 20, 0, 0)
+                Margin = new Thickness(0, 18, 0, 0),
+                Padding = new Thickness(0, 16, 0, 0)
             };
             Theme.Bind(compareWrap, Border.BorderBrushProperty, "BorderBrush");
             Grid compareGrid = new Grid();
-            compareGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
-            compareGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
-            compareGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.85, GridUnitType.Star) });
+            compareGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.35, GridUnitType.Star) });
+            compareGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+            compareGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.65, GridUnitType.Star) });
 
             StackPanel abCol = new StackPanel();
             Grid abHead = new Grid { Margin = new Thickness(0, 0, 0, 14) };
@@ -2761,19 +3328,56 @@ namespace CS2Log
             return panel;
         }
 
-        private CheckBox MakeLegendCheck(string text, string swatchBrushKey, string tooltip, Action<bool> onChanged)
+        private FrameworkElement MakeLegendCheck(string text, string swatchBrushKey, string tooltip, Action<bool> onChanged)
         {
-            CheckBox cb = new CheckBox { IsChecked = true, Margin = new Thickness(16, 0, 0, 0) };
-            if (!string.IsNullOrEmpty(tooltip)) cb.ToolTip = tooltip;
+            bool isOn = true;
+            Border hit = new Border
+            {
+                Background = Brushes.Transparent,
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(16, 0, 0, 0),
+                Padding = new Thickness(2, 2, 2, 2),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (!string.IsNullOrEmpty(tooltip)) hit.ToolTip = tooltip;
+
             StackPanel sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            Border sw = new Border { Width = 10, Height = 3, CornerRadius = new CornerRadius(1), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            Border sw = new Border
+            {
+                Width = 10,
+                Height = 10,
+                CornerRadius = new CornerRadius(2.5),
+                BorderThickness = new Thickness(1.5),
+                Margin = new Thickness(0, 0, 6, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
             Theme.Bind(sw, Border.BackgroundProperty, swatchBrushKey);
+            Theme.Bind(sw, Border.BorderBrushProperty, swatchBrushKey);
+
+            TextBlock lbl = Theme.MakeBoundText(text, 13, "TextSecBrush", FontWeights.Normal);
             sp.Children.Add(sw);
-            sp.Children.Add(Theme.MakeBoundText(text, 13, "TextSecBrush", FontWeights.Normal));
-            cb.Content = sp;
-            cb.Checked += delegate(object s, RoutedEventArgs e) { onChanged(true); };
-            cb.Unchecked += delegate(object s, RoutedEventArgs e) { onChanged(false); };
-            return cb;
+            sp.Children.Add(lbl);
+            hit.Child = sp;
+
+            hit.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            {
+                isOn = !isOn;
+                if (isOn)
+                {
+                    Theme.Bind(sw, Border.BackgroundProperty, swatchBrushKey);
+                    sw.Opacity = 1.0;
+                    Theme.Bind(lbl, TextBlock.ForegroundProperty, "TextSecBrush");
+                }
+                else
+                {
+                    sw.Background = Brushes.Transparent;
+                    sw.Opacity = 0.45;
+                    Theme.Bind(lbl, TextBlock.ForegroundProperty, "TextMutedBrush");
+                }
+                onChanged(isOn);
+                e.Handled = true;
+            };
+            return hit;
         }
 
         private void OnTrendMatchHovered(MatchRecord d, double px, double py)
@@ -2785,6 +3389,13 @@ namespace CS2Log
             _chartTooltipContent.Children.Add(MakeTooltipRow("平均帧", MatchPresentation.FmtNum(d.avg_fps, 0), Theme.Accent));
             _chartTooltipContent.Children.Add(MakeTooltipRow("1% Low", MatchPresentation.FmtNum(d.p1_fps, 0), Theme.Blue));
             _chartTooltipContent.Children.Add(MakeTooltipRow("0.1% Low", MatchPresentation.FmtNum(d.p01_fps_est, 0), Theme.Ok));
+            StatusInfo st = MatchPresentation.GetShortStatus(d);
+            if (st.Level == "bad" || st.Level == "warn")
+            {
+                TextBlock stLine = Theme.MakeText(st.Text, 12, st.Level == "bad" ? Theme.Bad : Theme.Warn, FontWeights.Normal);
+                stLine.Margin = new Thickness(0, 5, 0, 0);
+                _chartTooltipContent.Children.Add(stLine);
+            }
             TextBlock hint = Theme.MakeText("点击查看该局战报", 12, Theme.TextMuted, FontWeights.Normal);
             hint.Margin = new Thickness(0, 4, 0, 0);
             _chartTooltipContent.Children.Add(hint);
@@ -2820,7 +3431,7 @@ namespace CS2Log
 
             StackPanel filters = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _mMap = new ComboBox { MinWidth = 148, Margin = new Thickness(0, 0, 10, 0) };
-            _mMap.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { if (!_suppressMatchEvents) LoadMatchesTab(); };
+            _mMap.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { if (!_suppressMatchEvents) { SyncMatchFilters("map"); LoadMatchesTab(); } };
 
             _mMode = new ComboBox { MinWidth = 152, Margin = new Thickness(0, 0, 14, 0) };
             _mMode.Items.Add(new ComboOption { Value = "", Label = "全部类型" });
@@ -2829,15 +3440,15 @@ namespace CS2Log
             _mMode.Items.Add(new ComboOption { Value = "short_online", Label = "短局 (<10分钟)" });
             _mMode.Items.Add(new ComboOption { Value = "offline", Label = "离线" });
             _mMode.SelectedIndex = 0;
-            _mMode.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { if (!_suppressMatchEvents) LoadMatchesTab(); };
+            _mMode.SelectionChanged += delegate(object s, SelectionChangedEventArgs e) { if (!_suppressMatchEvents) { SyncMatchFilters("mode"); LoadMatchesTab(); } };
 
             _mHideNoise = new CheckBox { Content = "隐藏 <60 秒短局", IsChecked = true, Margin = new Thickness(0, 0, 14, 0) };
-            _mHideNoise.Checked += delegate(object s, RoutedEventArgs e) { if (!_suppressMatchEvents) LoadMatchesTab(); };
-            _mHideNoise.Unchecked += delegate(object s, RoutedEventArgs e) { if (!_suppressMatchEvents) LoadMatchesTab(); };
+            _mHideNoise.Checked += delegate(object s, RoutedEventArgs e) { if (!_suppressMatchEvents) { SyncMatchFilters("flag"); LoadMatchesTab(); } };
+            _mHideNoise.Unchecked += delegate(object s, RoutedEventArgs e) { if (!_suppressMatchEvents) { SyncMatchFilters("flag"); LoadMatchesTab(); } };
 
             _mAnomalyOnly = new CheckBox { Content = "只看异常局", IsChecked = false };
-            _mAnomalyOnly.Checked += delegate(object s, RoutedEventArgs e) { if (!_suppressMatchEvents) LoadMatchesTab(); };
-            _mAnomalyOnly.Unchecked += delegate(object s, RoutedEventArgs e) { if (!_suppressMatchEvents) LoadMatchesTab(); };
+            _mAnomalyOnly.Checked += delegate(object s, RoutedEventArgs e) { if (!_suppressMatchEvents) { SyncMatchFilters("flag"); LoadMatchesTab(); } };
+            _mAnomalyOnly.Unchecked += delegate(object s, RoutedEventArgs e) { if (!_suppressMatchEvents) { SyncMatchFilters("flag"); LoadMatchesTab(); } };
 
             filters.Children.Add(_mMap);
             filters.Children.Add(_mMode);
@@ -2986,18 +3597,7 @@ namespace CS2Log
             }
             _suppressAccountEvents = false;
 
-            List<string> maps = new List<string>();
-            if (meta.maps != null)
-            {
-                for (int i = 0; i < meta.maps.Count; i++)
-                {
-                    string mp = meta.maps[i];
-                    if (!string.IsNullOrEmpty(mp) && mp != "<empty>") maps.Add(mp);
-                }
-            }
-
             _suppressTrendEvents = true;
-            PopulateMapCombo(_trMap, maps, "全部地图");
             if (!_trModeDefaultApplied && meta.total_matches > 0)
             {
                 bool hasLongOnline = _core.Store.ListMatches(_steamId, null, "match_online", true, null, false, 1, 0).Count > 0;
@@ -3005,10 +3605,8 @@ namespace CS2Log
                 _trModeDefaultApplied = true;
             }
             _suppressTrendEvents = false;
-
-            _suppressMatchEvents = true;
-            PopulateMapCombo(_mMap, maps, "全部地图");
-            _suppressMatchEvents = false;
+            SyncTrendFilters("none");
+            SyncMatchFilters("none");
 
             if (string.IsNullOrEmpty(_core.LogDir) || meta.total_matches == 0)
             {
@@ -3025,20 +3623,232 @@ namespace CS2Log
             SwitchTab(_activeTab);
         }
 
-        private static void PopulateMapCombo(ComboBox cb, List<string> maps, string allLabel)
+        private static int FacetCountOf(List<FacetCount> list, string val)
         {
-            ComboOption prevOpt = cb.SelectedItem as ComboOption;
-            string prev = prevOpt != null ? prevOpt.Value : "";
-            cb.Items.Clear();
-            cb.Items.Add(new ComboOption { Value = "", Label = allLabel });
-            for (int i = 0; i < maps.Count; i++)
+            if (list == null) return 0;
+            for (int i = 0; i < list.Count; i++)
             {
-                string m = maps[i];
-                string zh = MatchPresentation.MapZh(m);
-                string lbl = zh != m ? (zh + " (" + m + ")") : m;
-                cb.Items.Add(new ComboOption { Value = m, Label = lbl });
+                if (string.Equals(list[i].value, val, StringComparison.Ordinal)) return list[i].count;
             }
-            if (!SelectComboValue(cb, prev)) cb.SelectedIndex = 0;
+            return 0;
+        }
+
+        private static string PickFallbackMode(List<FacetCount> modes)
+        {
+            if (FacetCountOf(modes, "online") > 0) return "online";
+            return "";
+        }
+
+        private static string PickFallbackDays(List<FacetCount> days)
+        {
+            if (FacetCountOf(days, "30") > 0) return "30";
+            if (FacetCountOf(days, "90") > 0) return "90";
+            return "";
+        }
+
+        private static void PopulateFacetMapCombo(ComboBox cb, List<FacetCount> maps, string selectedVal)
+        {
+            cb.Items.Clear();
+            cb.Items.Add(new ComboOption { Value = "", Label = "全部地图" });
+            if (maps != null)
+            {
+                for (int i = 0; i < maps.Count; i++)
+                {
+                    FacetCount fc = maps[i];
+                    if (fc.count <= 0) continue;
+                    string zh = MatchPresentation.MapZh(fc.value);
+                    string lbl = zh + " · " + fc.count.ToString(CultureInfo.InvariantCulture) + "局";
+                    cb.Items.Add(new ComboOption { Value = fc.value, Label = lbl });
+                }
+            }
+            if (!SelectComboValue(cb, selectedVal)) cb.SelectedIndex = 0;
+        }
+
+        private static void PopulateFacetModeCombo(ComboBox cb, List<FacetCount> modes, string selectedVal, bool isTrends)
+        {
+            cb.Items.Clear();
+            string[] keys = new string[] { "", "online", "match_online", "short_online", "offline" };
+            string[] labels = isTrends
+                ? new string[] { "全部联机与离线", "仅联机对局", "仅长局 (≥10分钟)", "仅短局 (<10分钟)", "仅离线" }
+                : new string[] { "全部类型", "仅联机", "完整长局 (≥10分钟)", "短局 (<10分钟)", "离线" };
+
+            int added = 0;
+            for (int i = 0; i < keys.Length; i++)
+            {
+                int cnt = FacetCountOf(modes, keys[i]);
+                if (cnt > 0 || (i == 0 && added == 0))
+                {
+                    cb.Items.Add(new ComboOption { Value = keys[i], Label = labels[i] });
+                    added++;
+                }
+            }
+            if (!SelectComboValue(cb, selectedVal) && cb.Items.Count > 0) cb.SelectedIndex = 0;
+        }
+
+        private static void PopulateFacetDaysCombo(ComboBox cb, List<FacetCount> days, string selectedVal)
+        {
+            cb.Items.Clear();
+            string[] keys = new string[] { "7", "30", "90", "" };
+            string[] labels = new string[] { "近 7 天", "近 30 天", "近 90 天", "全部记录" };
+
+            for (int i = 0; i < keys.Length; i++)
+            {
+                int cnt = FacetCountOf(days, keys[i]);
+                // Always keep "全部记录" ("") regardless of day span
+                if (keys[i] == "" || cnt > 0)
+                {
+                    cb.Items.Add(new ComboOption { Value = keys[i], Label = labels[i] });
+                }
+            }
+            if (!SelectComboValue(cb, selectedVal) && cb.Items.Count > 0) cb.SelectedIndex = cb.Items.Count - 1;
+        }
+
+        private void SyncTrendFilters(string changedField)
+        {
+            string map = SelectedComboValue(_trMap);
+            string mode = SelectedComboValue(_trMode);
+            string daysStr = SelectedComboValue(_trDays);
+            int? days = ParseNullableInt(daysStr);
+
+            FilterFacets f = _core.Store.GetFilterFacets(_steamId, map, mode, true, days, false);
+            if (f.total_count == 0)
+            {
+                if (changedField == "map")
+                {
+                    if (!string.IsNullOrEmpty(mode) && FacetCountOf(f.modes, mode) == 0)
+                    {
+                        mode = PickFallbackMode(f.modes);
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, true, days, false);
+                    }
+                    if (f.total_count == 0 && !string.IsNullOrEmpty(daysStr))
+                    {
+                        daysStr = PickFallbackDays(f.days);
+                        days = ParseNullableInt(daysStr);
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, true, days, false);
+                    }
+                    if (f.total_count == 0 && !string.IsNullOrEmpty(mode))
+                    {
+                        mode = "";
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, true, days, false);
+                    }
+                }
+                else if (changedField == "mode")
+                {
+                    if (!string.IsNullOrEmpty(map) && FacetCountOf(f.maps, map) == 0)
+                    {
+                        map = "";
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, true, days, false);
+                    }
+                    if (f.total_count == 0 && !string.IsNullOrEmpty(daysStr))
+                    {
+                        daysStr = PickFallbackDays(f.days);
+                        days = ParseNullableInt(daysStr);
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, true, days, false);
+                    }
+                }
+                else if (changedField == "days")
+                {
+                    if (!string.IsNullOrEmpty(map) && FacetCountOf(f.maps, map) == 0)
+                    {
+                        map = "";
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, true, days, false);
+                    }
+                    if (f.total_count == 0 && !string.IsNullOrEmpty(mode))
+                    {
+                        mode = PickFallbackMode(f.modes);
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, true, days, false);
+                    }
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(map) && FacetCountOf(f.maps, map) == 0)
+                    {
+                        map = "";
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, true, days, false);
+                    }
+                    if (f.total_count == 0 && !string.IsNullOrEmpty(mode))
+                    {
+                        mode = PickFallbackMode(f.modes);
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, true, days, false);
+                    }
+                    if (f.total_count == 0 && !string.IsNullOrEmpty(daysStr))
+                    {
+                        daysStr = PickFallbackDays(f.days);
+                        days = ParseNullableInt(daysStr);
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, true, days, false);
+                    }
+                }
+            }
+
+            _suppressTrendEvents = true;
+            PopulateFacetMapCombo(_trMap, f.maps, map);
+            PopulateFacetModeCombo(_trMode, f.modes, mode, true);
+            PopulateFacetDaysCombo(_trDays, f.days, daysStr);
+            _suppressTrendEvents = false;
+        }
+
+        private void SyncMatchFilters(string changedField)
+        {
+            string map = SelectedComboValue(_mMap);
+            string mode = SelectedComboValue(_mMode);
+            bool hideNoise = _mHideNoise.IsChecked == true;
+            bool anomalyOnly = _mAnomalyOnly.IsChecked == true;
+
+            FilterFacets f = _core.Store.GetFilterFacets(_steamId, map, mode, hideNoise, null, anomalyOnly);
+            if (f.total_count == 0)
+            {
+                if (changedField == "map")
+                {
+                    if (!string.IsNullOrEmpty(mode) && FacetCountOf(f.modes, mode) == 0)
+                    {
+                        mode = PickFallbackMode(f.modes);
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, hideNoise, null, anomalyOnly);
+                    }
+                    if (f.total_count == 0 && !string.IsNullOrEmpty(mode))
+                    {
+                        mode = "";
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, hideNoise, null, anomalyOnly);
+                    }
+                }
+                else if (changedField == "mode")
+                {
+                    if (!string.IsNullOrEmpty(map) && FacetCountOf(f.maps, map) == 0)
+                    {
+                        map = "";
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, hideNoise, null, anomalyOnly);
+                    }
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(map) && FacetCountOf(f.maps, map) == 0)
+                    {
+                        map = "";
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, hideNoise, null, anomalyOnly);
+                    }
+                    if (f.total_count == 0 && !string.IsNullOrEmpty(mode) && FacetCountOf(f.modes, mode) == 0)
+                    {
+                        mode = "";
+                        f = _core.Store.GetFilterFacets(_steamId, map, mode, hideNoise, null, anomalyOnly);
+                    }
+                }
+            }
+
+            _suppressMatchEvents = true;
+            PopulateFacetMapCombo(_mMap, f.maps, map);
+            PopulateFacetModeCombo(_mMode, f.modes, mode, false);
+            _suppressMatchEvents = false;
+        }
+
+        public void SetTrendChartMode(bool isBar, bool persist)
+        {
+            if (_trendChart != null) _trendChart.SetBarMode(isBar);
+            if (_chartTypeLineBtn != null) _chartTypeLineBtn.Tag = isBar ? null : "Active";
+            if (_chartTypeBarBtn != null) _chartTypeBarBtn.Tag = isBar ? "Active" : null;
+            if (_chartTooltip != null) _chartTooltip.Visibility = Visibility.Collapsed;
+            if (persist)
+            {
+                _core.Store.SetSetting("trend_chart_mode", isBar ? "bar" : "line");
+            }
         }
 
         private static bool SelectComboValue(ComboBox cb, string val)
@@ -3144,6 +3954,8 @@ namespace CS2Log
             _kpiNet.Foreground = Theme.Text;
             if (m.ping_p50.HasValue)
             {
+                _kpiNet.FontSize = 36;
+                _kpiNet.Margin = new Thickness(0);
                 _kpiNet.Text = m.ping_p50.Value.ToString(CultureInfo.InvariantCulture) + " ms";
                 double maxDrop = Math.Max(m.dl_drop_pct ?? 0.0, m.ul_drop_pct ?? 0.0);
                 if (maxDrop >= 1.0) _kpiNet.Foreground = Theme.Bad;
@@ -3153,6 +3965,8 @@ namespace CS2Log
             }
             else
             {
+                _kpiNet.FontSize = 24;
+                _kpiNet.Margin = new Thickness(0, 10, 0, 2);
                 _kpiNet.Text = m.mode_tag == "offline" ? "离线" : "-";
                 _kpiNetSub.Text = m.mode_tag == "offline" ? "本地对局" : "无网络记录";
             }
@@ -3334,6 +4148,7 @@ namespace CS2Log
             _netDirRows.Children.Clear();
             if (m.ping_p50.HasValue)
             {
+                if (_netDirHeader != null) _netDirHeader.Visibility = Visibility.Visible;
                 Brush dlDropB = (m.dl_drop_pct ?? 0) >= 0.5 ? Theme.Bad : Theme.Text;
                 Brush ulDropB = (m.ul_drop_pct ?? 0) >= 0.5 ? Theme.Bad : Theme.Text;
                 Brush dlOooB = (m.dl_ooo_pct ?? 0) >= 2.0 ? Theme.Warn : Theme.Text;
@@ -3348,8 +4163,9 @@ namespace CS2Log
             }
             else
             {
-                Border b = new Border { BorderBrush = Theme.BorderHair, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(6, 9, 6, 9) };
-                b.Child = Theme.MakeText("本局无联机网络汇总", 13, Theme.TextSec, FontWeights.Normal);
+                if (_netDirHeader != null) _netDirHeader.Visibility = Visibility.Collapsed;
+                Border b = new Border { BorderBrush = Theme.BorderHair, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 4, 0, 10) };
+                b.Child = Theme.MakeText("本局为离线对局，无联机网络统计", 13, Theme.TextMuted, FontWeights.Normal);
                 _netDirRows.Children.Add(b);
             }
 
@@ -3399,19 +4215,19 @@ namespace CS2Log
 
         private static void AddRecentColumns(Grid g)
         {
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(116) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(148) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(122) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(86) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(86) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(86) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(136) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(134) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.45, GridUnitType.Star) });
         }
 
         private Border MakeRecentHeader()
         {
-            Border b = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(10, 6, 10, 6) };
+            Border b = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(10, 8, 10, 8) };
             Theme.Bind(b, Border.BorderBrushProperty, "BorderBrush");
             Grid g = new Grid();
             AddRecentColumns(g);
@@ -3422,7 +4238,7 @@ namespace CS2Log
                 TextBlock tb = Theme.MakeBoundText(hdrs[i], 13, "TextMutedBrush", FontWeights.Medium);
                 if (i == 5) tb.ToolTip = Theme.LowFpsToolTip;
                 if (right[i]) tb.HorizontalAlignment = HorizontalAlignment.Right;
-                else if (i == 7) tb.Margin = new Thickness(20, 0, 0, 0);
+                else if (i == 7) tb.Margin = new Thickness(26, 0, 0, 0);
                 Grid.SetColumn(tb, i);
                 g.Children.Add(tb);
             }
@@ -3446,7 +4262,7 @@ namespace CS2Log
                     ? (m.ping_p50.Value.ToString(CultureInfo.InvariantCulture) + "ms / " + MatchPresentation.FmtNum(Math.Max(m.dl_drop_pct ?? 0.0, m.ul_drop_pct ?? 0.0), 1) + "%")
                     : "-";
                 StatusInfo st = MatchPresentation.GetShortStatus(m);
-                Brush stBrush = st.Level == "bad" ? Theme.Bad : st.Level == "warn" ? Theme.Warn : Theme.TextMuted;
+                Brush stBrush = st.Level == "bad" ? Theme.Bad : st.Level == "warn" ? Theme.Warn : (isSel ? Theme.TextSec : Theme.TextMuted);
 
                 AddCell(g, 0, MatchPresentation.FmtShortTime(m.ended_at), Theme.Text, false, true, 0);
                 AddCell(g, 1, MatchPresentation.MapZh(m.map_name), Theme.Text, false, false, 0);
@@ -3455,7 +4271,7 @@ namespace CS2Log
                 AddCell(g, 4, MatchPresentation.FmtNum(m.p1_fps, 0), Theme.Text, true, true, 0);
                 AddCell(g, 5, MatchPresentation.FmtNum(m.p01_fps_est, 0), Theme.Text, true, true, 0);
                 AddCell(g, 6, netStr, Theme.Text, true, true, 0);
-                TextBlock stTb = AddCell(g, 7, st.Text, stBrush, false, false, 20);
+                TextBlock stTb = AddCell(g, 7, st.Text, stBrush, false, false, 26);
                 if (st.All.Count > 0) stTb.ToolTip = string.Join("\n", st.All.ToArray());
 
                 rowBorder.Child = g;
@@ -3471,7 +4287,7 @@ namespace CS2Log
                 Background = normalBg,
                 BorderBrush = Theme.BorderHair,
                 BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(10, 6, 10, 6),
+                Padding = new Thickness(10, 9, 10, 9),
                 Cursor = Cursors.Hand
             };
             b.MouseEnter += delegate(object s, MouseEventArgs e)
@@ -3515,8 +4331,8 @@ namespace CS2Log
             List<ServerStatRow> servers = _core.Store.GetServerStats(_steamId, days);
 
             _chartTitle.Text = !string.IsNullOrEmpty(map)
-                ? (MatchPresentation.MapZh(map) + " 帧率趋势 (" + items.Count.ToString(CultureInfo.InvariantCulture) + " 局)")
-                : ("帧率趋势 (" + items.Count.ToString(CultureInfo.InvariantCulture) + " 局)");
+                ? (MatchPresentation.MapZh(map) + " 帧率统计 (" + items.Count.ToString(CultureInfo.InvariantCulture) + " 局)")
+                : ("帧率统计 (" + items.Count.ToString(CultureInfo.InvariantCulture) + " 局)");
 
             _trendChart.SetData(items, _milestones);
             RenderMilestones();
@@ -3716,9 +4532,9 @@ namespace CS2Log
                 return;
             }
 
-            string dispMs = MatchPresentation.FmtMilestoneTime(ms.event_date);
+            string dispMs = msDt.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
             TextBlock caption = Theme.MakeText(
-                "变更前 (" + dispBeforeStart + " ~ " + dispMs + " 前) vs 变更后 (" + dispMs + " 起 ~ " + dispAfterEnd + ")",
+                "变更前 (" + dispBeforeStart + " ~ " + dispMs + ") vs 变更后 (" + dispMs + " ~ " + dispAfterEnd + ")",
                 12, Theme.TextSec, FontWeights.Normal);
             caption.TextWrapping = TextWrapping.Wrap;
             bool hasSnap = ms.hw_snapshot != null && !string.IsNullOrEmpty(ms.hw_snapshot.summary);
@@ -3856,21 +4672,21 @@ namespace CS2Log
         // ---------------- Tab 3: All Matches Rendering ----------------
         private static void AddAllMatchesColumns(Grid g)
         {
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(108) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(136) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(112) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.05, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(82) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(80) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(116) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.35, GridUnitType.Star) });
         }
 
         private Border MakeAllMatchesHeader()
         {
-            Border b = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(10, 8, 10, 8) };
+            Border b = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(10, 9, 10, 9) };
             Theme.Bind(b, Border.BorderBrushProperty, "BorderBrush");
             Grid g = new Grid();
             AddAllMatchesColumns(g);
@@ -3882,10 +4698,10 @@ namespace CS2Log
                 string field = sortFields[i];
                 bool isActive = !string.IsNullOrEmpty(field) && string.Equals(_matchSortField, field, StringComparison.Ordinal);
                 string text = isActive ? (hdrs[i] + (_matchSortDesc ? " ▾" : " ▴")) : hdrs[i];
-                TextBlock tb = Theme.MakeBoundText(text, 13, isActive ? "TextBrush" : "TextMutedBrush", FontWeights.Medium);
+                TextBlock tb = Theme.MakeBoundText(text, 13, isActive ? "TextBrush" : "TextMutedBrush", isActive ? FontWeights.Bold : FontWeights.Medium);
                 if (i == 6) tb.ToolTip = Theme.LowFpsToolTip;
                 if (right[i]) tb.HorizontalAlignment = HorizontalAlignment.Right;
-                else if (i == 9) tb.Margin = new Thickness(18, 0, 0, 0);
+                else if (i == 9) tb.Margin = new Thickness(24, 0, 0, 0);
 
                 if (!string.IsNullOrEmpty(field))
                 {
@@ -4037,7 +4853,7 @@ namespace CS2Log
                 AddCell(g, 6, MatchPresentation.FmtNum(m.p01_fps_est, 0), Theme.Text, true, true, 0);
                 AddCell(g, 7, gapTxt, gapB, true, true, 0);
                 AddCell(g, 8, netStr, Theme.Text, true, true, 0);
-                TextBlock stTb = AddCell(g, 9, st.Text, stB, false, false, 18);
+                TextBlock stTb = AddCell(g, 9, st.Text, stB, false, false, 24);
                 if (st.All.Count > 0) stTb.ToolTip = string.Join("\n", st.All.ToArray());
 
                 row.Child = g;
@@ -5173,7 +5989,7 @@ namespace CS2Log
                             argPath = args[++i];
                         }
                     }
-                    else if ((a == "--capture" || a == "--capture-expanded" || a == "--capture-hw-bottom" || a == "--capture-trends" || a == "--capture-matches" || a == "--capture-milestone-dialog" || a == "--capture-guide" || a == "--export-card") && i + 1 < args.Length)
+                    else if ((a == "--capture" || a == "--capture-expanded" || a == "--capture-hw-bottom" || a == "--capture-trends" || a == "--capture-trends-bar" || a == "--capture-matches" || a == "--capture-milestone-dialog" || a == "--capture-guide" || a == "--export-card") && i + 1 < args.Length)
                     {
                         mode = a.Substring(2);
                         argPath = args[++i];
@@ -5189,7 +6005,7 @@ namespace CS2Log
                 return RunSelfTest(argPath);
             }
 
-            bool isCapture = mode == "capture" || mode == "capture-expanded" || mode == "capture-hw-bottom" || mode == "capture-trends" || mode == "capture-matches" || mode == "capture-milestone-dialog" || mode == "capture-guide";
+            bool isCapture = mode == "capture" || mode == "capture-expanded" || mode == "capture-hw-bottom" || mode == "capture-trends" || mode == "capture-trends-bar" || mode == "capture-matches" || mode == "capture-milestone-dialog" || mode == "capture-guide";
             bool isHeadless = isCapture || mode == "export-card";
 
             Mutex singleInstanceMutex = null;
@@ -5276,6 +6092,12 @@ namespace CS2Log
                     }
                     else if (mode == "capture-trends")
                     {
+                        win.SetTrendChartMode(false, false);
+                        win.SwitchTab("trends");
+                    }
+                    else if (mode == "capture-trends-bar")
+                    {
+                        win.SetTrendChartMode(true, false);
                         win.SwitchTab("trends");
                     }
                     else if (mode == "capture-matches")
@@ -5410,7 +6232,8 @@ namespace CS2Log
                 string synthState = System.IO.Path.Combine(synthDir, "state.json");
 
                 string match1 =
-                    "12/30 23:00:00 [SteamNetSockets] AuthStatus (steamid:76561190000000001): OK (OK)\r\n" +
+                    "12/30 23:00:00 [SteamNetSockets] AuthStatus (steamid:76561198000000001): OK (OK)\r\n" +
+                    "12/30 23:00:30 [SteamNetSockets] AuthStatus (steamid:90300670606256149): OK (OK)\r\n" +
                     "12/30 23:01:00 [Client] Map: \"de_mirage\"\r\n" +
                     "12/30 23:10:00 [VProf] Summary of 100000 frames and 300 1-second intervals.  (100 frames excluded from analysis.)\r\n" +
                     "12/30 23:10:00 [VProf] FPS: Avg=450.0, P1=220.0\r\n";
@@ -5422,11 +6245,11 @@ namespace CS2Log
                 List<MatchRecord> sAfter1 = sStore.ListMatches(null, null, null, false, null, false, 100, 0);
                 rolloverOk = sAfter1.Count == 1
                     && sAfter1[0].ended_at == "2026-12-30 23:10:00"
-                    && sAfter1[0].steam_id == "76561190000000001";
+                    && sAfter1[0].steam_id == "76561198000000001";
 
                 // Simulate CS2 overwriting console.log without -consolelog_append (match1 gone, match2 present)
                 string match2 =
-                    "01/02 15:00:00 [SteamNetSockets] AuthStatus (steamid:76561190000000002): OK (OK)\r\n" +
+                    "01/02 15:00:00 [SteamNetSockets] AuthStatus (steamid:76561198000000002): OK (OK)\r\n" +
                     "01/02 15:01:00 [Client] Map: \"de_dust2\"\r\n" +
                     "01/02 15:12:00 [VProf] Summary of 120000 frames and 320 1-second intervals.  (120 frames excluded from analysis.)\r\n" +
                     "01/02 15:12:00 [VProf] FPS: Avg=500.0, P1=250.0\r\n";
@@ -5436,8 +6259,8 @@ namespace CS2Log
                 sStore.SyncLogDir(synthDir, false);
                 StatsStore reloaded = new StatsStore(synthState);
                 List<MatchRecord> sAfter2 = reloaded.ListMatches(null, null, null, false, null, false, 100, 0);
-                bool hasOld = sAfter2.Any(m => m.ended_at == "2026-12-30 23:10:00" && m.steam_id == "76561190000000001");
-                bool hasNew = sAfter2.Any(m => m.ended_at == "2027-01-02 15:12:00" && m.steam_id == "76561190000000002");
+                bool hasOld = sAfter2.Any(m => m.ended_at == "2026-12-30 23:10:00" && m.steam_id == "76561198000000001");
+                bool hasNew = sAfter2.Any(m => m.ended_at == "2027-01-02 15:12:00" && m.steam_id == "76561198000000002");
                 archiveOk = sAfter2.Count == 2 && hasOld && hasNew;
 
                 sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
@@ -5542,6 +6365,15 @@ namespace CS2Log
             {
                 try { if (File.Exists(synthHwState)) File.Delete(synthHwState); } catch { }
             }
+
+            // Cascading filter facets check
+            FilterFacets longFacets = core.Store.GetFilterFacets(null, null, "match_online", true, 30, false);
+            bool facetsHasAllDays = longFacets.days != null && longFacets.days.Any(x => x.value == "");
+            bool facetsNoZeroMap = longFacets.maps != null && longFacets.maps.All(x => x.count > 0);
+            bool facetsOk = facetsHasAllDays && facetsNoZeroMap;
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "FilterFacets_Check: long30_maps={0} total={1} allDays={2} ok={3}",
+                longFacets.maps != null ? longFacets.maps.Count : 0, longFacets.total_count, facetsHasAllDays, facetsOk));
 
             string prompt = MatchPresentation.BuildAiPrompt(latest, core.Hardware);
             bool promptOk = prompt.Length > 200 && prompt.Contains("## VProf 子系统耗时拆解") && prompt.Contains("## 当前主机配置") && prompt.Contains("偶发卡顿低帧");
