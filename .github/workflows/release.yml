@@ -43,6 +43,11 @@ jobs:
           if (Test-Path $out) { Get-Content $out }
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
 
+          $auditOut = "$env:RUNNER_TEMP\layout_audit.txt"
+          $p3 = Start-Process -FilePath .\CS2Log.exe -ArgumentList '--audit-layout', $auditOut -Wait -PassThru
+          if (Test-Path $auditOut) { Get-Content $auditOut }
+          if ($p3.ExitCode -ne 0) { exit $p3.ExitCode }
+
           $stressOut = "$env:RUNNER_TEMP\stress.txt"
           $p2 = Start-Process -FilePath .\CS2Log.exe -ArgumentList '--bench-stress', $stressOut -Wait -PassThru
           if (Test-Path $stressOut) { Get-Content $stressOut }

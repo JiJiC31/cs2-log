@@ -346,6 +346,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 const std::string& nxt = args[i + 1];
                 if (nxt.rfind("--", 0) != 0) { argPath = nxt; i++; }
             }
+        } else if (a == "--audit-layout") {
+            mode = "audit-layout";
+            if (i + 1 < args.size() && args[i + 1].rfind("--", 0) != 0) argPath = args[++i];
         } else if ((a == "--capture" || a == "--capture-expanded" || a == "--capture-trends" ||
                     a == "--capture-trends-bar" || a == "--capture-matches" ||
                     a == "--capture-guide" || a == "--capture-milestone-dialog" || a == "--capture-note-dialog" || a == "--capture-about-dialog" ||
@@ -401,6 +404,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
             auto fullM = core.store.GetMatchDetail(recent[0].id);
             const MatchRecord& targetM = fullM ? *fullM : recent[0];
             rc = ExportMatchShareCardPng(targetM, argPath, isLight, &core.hardware) ? 0 : 1;
+        } else rc = 1;
+    } else if (mode == "audit-layout") {
+        AppWindow win(core, false);
+        if (win.Create(hInst, false, isLight)) {
+            std::string rep;
+            bool ok = win.AuditLayoutInvariants(rep);
+            if (!argPath.empty()) {
+                std::string err;
+                StatsStore::AtomicWriteUtf8(argPath, rep, err);
+            }
+            rc = ok ? 0 : 1;
         } else rc = 1;
     } else if (isHeadless) {
         AppWindow win(core, false);

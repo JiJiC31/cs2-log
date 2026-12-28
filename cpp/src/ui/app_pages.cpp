@@ -48,24 +48,24 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
         y += 58.0f;
     }
 
-    // Match header row
+    // Match header row (strict baseline & button-height alignment)
     std::string mapZh = MatchPresentation::MapZh(m.map_name);
     float mapW = gfx.MeasureTextWidth(mapZh, 22.0f, 700);
     gfx.DrawTextStr(mapZh, D2D1::RectF(x0, y, x0 + mapW + 8.0f, y + 32.0f), 22.0f, 700, p.text);
     float curX = x0 + mapW + 10.0f;
     if (!m.map_name.empty() && m.map_name != mapZh) {
         float cw2 = gfx.MeasureTextWidth(m.map_name, 13.0f, 400);
-        gfx.DrawTextStr(m.map_name, D2D1::RectF(curX, y + 8.0f, curX + cw2 + 8.0f, y + 30.0f), 13.0f, 400, p.text_muted);
+        gfx.DrawTextStr(m.map_name, D2D1::RectF(curX, y + 10.0f, curX + cw2 + 8.0f, y + 31.0f), 13.0f, 400, p.text_muted);
         curX += cw2 + 16.0f;
     }
     if (latestMatchId_ && m.id != *latestMatchId_) {
-        DrawButton(gfx, p, D2D1::RectF(curX, y + 2.0f, curX + 98.0f, y + 30.0f), "back_latest", "返回最新局", false, [this]() {
+        DrawButton(gfx, p, D2D1::RectF(curX, y, curX + 98.0f, y + 32.0f), "back_latest", "返回最新局", false, [this]() {
             LoadReportData(latestMatchId_);
             Invalidate();
         });
     }
 
-    DrawButton(gfx, p, D2D1::RectF(x0 + cw - 106.0f, y + 2.0f, x0 + cw, y + 34.0f), "btn_save_card", "保存战报图", true, [this]() {
+    DrawButton(gfx, p, D2D1::RectF(x0 + cw - 106.0f, y, x0 + cw, y + 32.0f), "btn_save_card", "保存战报图", true, [this]() {
         SaveShareCardDialog();
     });
 
@@ -73,26 +73,27 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
                        " · " + MatchPresentation::FmtDur(m.valid_sec) +
                        " · " + MatchPresentation::FormatModeWithSource(m);
     float metaW = gfx.MeasureTextWidth(meta, 13.0f, 400);
-    gfx.DrawTextStr(meta, D2D1::RectF(x0, y + 34.0f, x0 + metaW + 8.0f, y + 54.0f), 13.0f, 400, p.text_sec);
+    // Use identical 13.0f font size and vertical box [y+34, y+56] for both meta and note chip -> 0px baseline drift
+    gfx.DrawTextStr(meta, D2D1::RectF(x0, y + 34.0f, x0 + metaW + 4.0f, y + 56.0f), 13.0f, 400, p.text_sec);
 
-    // Subtle inline match note chip right after metadata
     {
         std::string effNote = MatchPresentation::EffectiveNote(m);
         bool hasUser = !m.user_note.empty();
         std::string noteLbl = hasUser ? m.user_note : (!effNote.empty() ? (effNote + " · 改备注") : "+ 备注");
-        float nw = std::min(220.0f, gfx.MeasureTextWidth(noteLbl, 12.0f, 400) + 18.0f);
-        float nx = x0 + metaW + 12.0f;
+        float padH = 8.0f;
+        float nw = std::min(220.0f, gfx.MeasureTextWidth(noteLbl, 13.0f, 400) + padH * 2.0f);
+        float nx = x0 + metaW + 10.0f;
         float maxRight = x0 + cw - 118.0f;
         if (nx + 52.0f < maxRight) {
             if (nx + nw > maxRight) nw = maxRight - nx;
-            D2D1_RECT_F nr = D2D1::RectF(nx, y + 33.0f, nx + nw, y + 55.0f);
+            D2D1_RECT_F nr = D2D1::RectF(nx, y + 34.0f, nx + nw, y + 56.0f);
             bool hov = IsHovered("btn_match_note");
             if (hasUser || !effNote.empty() || hov) {
                 gfx.FillRoundRect(nr, 4.0f, hov ? p.surface_hover : p.surface);
                 gfx.StrokeRoundRect(nr, 4.0f, hov ? p.border_strong : p.border);
             }
             D2D1_COLOR_F nc = hasUser ? p.text : (hov ? p.text : p.text_muted);
-            gfx.DrawTextStr(noteLbl, D2D1::RectF(nr.left + 8.0f, nr.top, nr.right - 8.0f, nr.bottom), 12.0f, 400, nc);
+            gfx.DrawTextStr(noteLbl, D2D1::RectF(nr.left + padH, nr.top, nr.right - padH, nr.bottom), 13.0f, 400, nc);
             MatchRecord copyM = m;
             std::string tip = hasUser ? ("备注：" + m.user_note + "（点击编辑或清空）")
                             : (!effNote.empty() ? ("日志自动识别：" + effNote + "（点击自定义备注）")
@@ -263,7 +264,7 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
             "对局中偶发剧烈卡顿时的峰值耗时（日志 1s max P95，约每 20 秒最卡那一瞬）",
             "整局单帧平均耗时（日志 Avg）"
         };
-        float segW = 248.0f;
+        float segW = MeasureSegGroupWidth(gfx, vOpts);
         DrawSegGroup(gfx, p, x0 + leftW - segW, ly + 1.0f, 28.0f, vOpts, vprofMetric_, "vprof_seg",
                      [this](const std::string& v) { vprofMetric_ = v; Invalidate(); }, &vTips);
         ly += 36.0f;
@@ -367,11 +368,11 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
     // Recent Matches Table
     gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
     y += 14.0f;
-    gfx.DrawTextStr("最近对局", D2D1::RectF(x0, y, x0 + 160.0f, y + 26.0f), 17.0f, 700, p.text);
-    DrawButton(gfx, p, D2D1::RectF(x0 + cw - 96.0f, y - 2.0f, x0 + cw, y + 26.0f), "btn_all_matches", "查看全部 →", false, [this]() {
+    gfx.DrawTextStr("最近对局", D2D1::RectF(x0, y, x0 + 160.0f, y + 30.0f), 17.0f, 700, p.text);
+    DrawButton(gfx, p, D2D1::RectF(x0 + cw - 96.0f, y, x0 + cw, y + 30.0f), "btn_all_matches", "查看全部 →", false, [this]() {
         SwitchTab("matches");
     });
-    y += 34.0f;
+    y += 38.0f;
 
     // Columns (10 columns: Time, Map, Mode/Source, Note, Duration, Avg, 1% Low, 0.1% Low, Ping/Loss, Status)
     // Guaranteed to fit within cw - 20 without clipping past the right edge
@@ -442,14 +443,14 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
         };
         for (int c = 0; c < 10; c++) {
             if (c == 3) {
-                D2D1_RECT_F ncRect = D2D1::RectF(colX[3] + 2.0f, y + 6.0f, colX[3] + colW[3] - 4.0f, y + 30.0f);
+                D2D1_RECT_F ncRect = D2D1::RectF(colX[3], y + 5.0f, colX[3] + colW[3] - 6.0f, y + 31.0f);
                 bool nh = IsHovered(rNoteId);
                 if (nh) {
                     gfx.FillRoundRect(ncRect, 4.0f, p.surface);
                     gfx.StrokeRoundRect(ncRect, 4.0f, p.border_strong);
                 }
-                gfx.DrawTextStr(vals[3], D2D1::RectF(colX[3] + 6.0f, y, colX[3] + colW[3] - 6.0f, y + 36.0f),
-                                12.5f, 400, nh ? p.text : noteCol, TextAlign::Left);
+                gfx.DrawTextStr(vals[3], D2D1::RectF(colX[3] + 6.0f, y, colX[3] + colW[3] - 12.0f, y + 36.0f),
+                                13.0f, 400, nh ? p.text : noteCol, TextAlign::Left);
                 continue;
             }
             float lx = colX[c] + (c == 9 ? 16.0f : 0.0f);
@@ -505,7 +506,7 @@ void AppWindow::RenderTrendsPage(D2DEngine& gfx, const Palette& p, float x0, flo
 
     // Right header: [折线 | 柱状] + divider + 3 series legend toggles
     std::vector<SelectOption> cOpts = { { "line", "折线" }, { "bar", "柱状" } };
-    float segW = 94.0f;
+    float segW = MeasureSegGroupWidth(gfx, cOpts);
     float segX = x0 + cw - 20.0f - segW;
     DrawSegGroup(gfx, p, segX, y + 14.0f, 28.0f, cOpts, trendChart_.is_bar_mode ? "bar" : "line", "chart_mode",
                  [this](const std::string& v) { SetTrendChartBar(v == "bar", true); });
@@ -557,10 +558,11 @@ void AppWindow::RenderTrendsPage(D2DEngine& gfx, const Palette& p, float x0, flo
         msOpts.push_back({ std::to_string(ms.id), tStr + " · " + ms.title });
     }
     std::vector<SelectOption> winOpts = { {"7","±7 天"},{"14","±14 天"},{"30","±30 天"},{"adj","相邻节点"} };
-    DrawDropdownBtn(gfx, p, D2D1::RectF(x0 + leftW - 96.0f, ly, x0 + leftW, ly + 30.0f), "ab_win", winOpts, abWindow_, [this](const std::string& v) {
+    DrawDropdownBtn(gfx, p, D2D1::RectF(x0 + leftW - 96.0f, ly, x0 + leftW, ly + 32.0f), "ab_win", winOpts, abWindow_, [this](const std::string& v) {
         abWindow_ = v; LoadAbCompareData();
     });
-    DrawDropdownBtn(gfx, p, D2D1::RectF(x0 + leftW - 364.0f, ly, x0 + leftW - 104.0f, ly + 30.0f), "ab_ms", msOpts,
+    float msDdLeft = std::max(x0 + 124.0f, x0 + leftW - 364.0f);
+    DrawDropdownBtn(gfx, p, D2D1::RectF(msDdLeft, ly, x0 + leftW - 104.0f, ly + 32.0f), "ab_ms", msOpts,
                     abMilestoneId_ > 0 ? std::to_string(abMilestoneId_) : "", [this](const std::string& v) {
         abMilestoneId_ = std::atoi(v.c_str()); LoadAbCompareData();
     });
@@ -812,14 +814,14 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
             };
             for (int c = 0; c < 11; c++) {
                 if (c == 3) {
-                    D2D1_RECT_F ncRect = D2D1::RectF(colX[3] + 2.0f, y + 6.0f, colX[3] + colW[3] - 4.0f, y + 30.0f);
+                    D2D1_RECT_F ncRect = D2D1::RectF(colX[3], y + 5.0f, colX[3] + colW[3] - 6.0f, y + 31.0f);
                     bool nh = IsHovered(noteBtnId);
                     if (nh) {
                         gfx.FillRoundRect(ncRect, 4.0f, p.surface);
                         gfx.StrokeRoundRect(ncRect, 4.0f, p.border_strong);
                     }
-                    gfx.DrawTextStr(vals[3], D2D1::RectF(colX[3] + 6.0f, y, colX[3] + colW[3] - 6.0f, y + 36.0f),
-                                    12.5f, 400, nh ? p.text : noteCol, TextAlign::Left);
+                    gfx.DrawTextStr(vals[3], D2D1::RectF(colX[3] + 6.0f, y, colX[3] + colW[3] - 12.0f, y + 36.0f),
+                                    13.0f, 400, nh ? p.text : noteCol, TextAlign::Left);
                     continue;
                 }
                 float lx = colX[c] + (c == 10 ? 16.0f : 0.0f);
@@ -864,8 +866,8 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         gfx.FillRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.surface);
         gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
 
-        gfx.DrawTextStr("日志目录与全平台配置引导", D2D1::RectF(mx + 24, my + 18, mx + mw - 60, my + 48), 18.0f, 700, p.text);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 54, my + 18, mx + mw - 20, my + 46), "m_close", "×", false, [this]() { CloseModal(); }, "", true);
+        gfx.DrawTextStr("日志目录与全平台配置引导", D2D1::RectF(mx + 24, my + 18, mx + mw - 60, my + 46), 18.0f, 700, p.text);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 52, my + 18, mx + mw - 24, my + 46), "m_close", "×", false, [this]() { CloseModal(); }, "", true);
 
         // Status cards
         float y = my + 62.0f;
@@ -905,16 +907,16 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         gfx.DrawTextStr("当前日志目录（" + MatchPresentation::SourceLabel(core_.log_source) + "）：",
                         D2D1::RectF(mx + 24, y, mx + mw - 24, y + 20), 13.0f, 400, p.text_sec);
         y += 24.0f;
-        D2D1_RECT_F rPathBox = D2D1::RectF(mx + 20, my + 340, mx + mw - 104, my + 374);
+        D2D1_RECT_F rPathBox = D2D1::RectF(mx + 24, my + 340, mx + mw - 104, my + 374);
         gfx.FillRoundRect(rPathBox, 5.0f, p.surface);
         gfx.StrokeRoundRect(rPathBox, 5.0f, p.border_strong);
         RegisterHit(rPathBox, "editbox_path", [this]() { if (hEditPath_) SetFocus(hEditPath_); }, "", true);
         if (!IsWindowVisible(hwnd_)) {
             std::string pathPreview = GetEditTextUtf8(hEditPath_);
             if (pathPreview.empty()) pathPreview = core_.log_dir;
-            gfx.DrawTextStr(pathPreview, D2D1::RectF(mx + 28, my + 340, mx + mw - 112, my + 374), 13.0f, 400, p.text);
+            gfx.DrawTextStr(pathPreview, D2D1::RectF(mx + 32, my + 340, mx + mw - 112, my + 374), 13.0f, 400, p.text);
         }
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 96, my + 341, mx + mw - 24, my + 373), "m_browse", "浏览...", false, [this]() {
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 96, my + 340, mx + mw - 24, my + 374), "m_browse", "浏览...", false, [this]() {
             BrowseDirDialog();
         }, "", true);
 
@@ -972,8 +974,8 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
 
         gfx.DrawTextStr(editMilestoneId_ > 0 ? "编辑变更节点" : "添加变更节点",
-                        D2D1::RectF(mx + 24, my + 18, mx + mw - 60, my + 48), 18.0f, 700, p.text);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 54, my + 18, mx + mw - 20, my + 46), "ms_close", "×", false, [this]() { CloseModal(); }, "", true);
+                        D2D1::RectF(mx + 24, my + 18, mx + mw - 60, my + 46), 18.0f, 700, p.text);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 52, my + 18, mx + mw - 24, my + 46), "ms_close", "×", false, [this]() { CloseModal(); }, "", true);
 
         gfx.DrawTextStr("变更名称（例如：换 9800X3D、卸载游戏加加）", D2D1::RectF(mx + 24, my + 60, mx + mw - 24, my + 80), 12.5f, 400, p.text_sec);
         D2D1_RECT_F rTitleBox = D2D1::RectF(mx + 24, my + 84, mx + mw - 24, my + 118);
@@ -1052,7 +1054,7 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
 
         gfx.DrawTextStr("对局备注", D2D1::RectF(mx + 24, my + 18, mx + mw - 60, my + 46), 18.0f, 700, p.text);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 54, my + 18, mx + mw - 20, my + 46), "mn_close", "×", false, [this]() { CloseModal(); }, "", true);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 52, my + 18, mx + mw - 24, my + 46), "mn_close", "×", false, [this]() { CloseModal(); }, "", true);
         gfx.DrawTextStr(editNoteSubtitle_, D2D1::RectF(mx + 24, my + 50, mx + mw - 24, my + 70), 12.5f, 400, p.text_sec);
 
         D2D1_RECT_F rNoteBox = D2D1::RectF(mx + 24, my + 82, mx + mw - 24, my + 116);
@@ -1113,8 +1115,8 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         gfx.FillRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.surface);
         gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
 
-        gfx.DrawTextStr("关于 CS2Log", D2D1::RectF(mx + 24, my + 20, mx + mw - 60, my + 46), 18.0f, 700, p.text);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 54, my + 20, mx + mw - 20, my + 48), "ab_close_x", "×", false, [this]() { CloseModal(); }, "", true);
+        gfx.DrawTextStr("关于 CS2Log", D2D1::RectF(mx + 24, my + 20, mx + mw - 60, my + 48), 18.0f, 700, p.text);
+        DrawButton(gfx, p, D2D1::RectF(mx + mw - 52, my + 20, mx + mw - 24, my + 48), "ab_close_x", "×", false, [this]() { CloseModal(); }, "", true);
 
         gfx.DrawTextStr(std::string("v") + AppUpdater::kAppVersion + " · 纯原生 C++20 离线分析 · 默认零联网",
                         D2D1::RectF(mx + 24, my + 52, mx + mw - 24, my + 70), 13.0f, 400, p.text_sec);

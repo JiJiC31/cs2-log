@@ -63,6 +63,7 @@ public:
     void CloseModal();
     void ScrollTo(float y);
     bool CaptureToPng(const std::string& outPath);
+    bool AuditLayoutInvariants(std::string& reportOut);
     void RunStressStep(int iter);
 
     // Public helpers used by app_pages.cpp
@@ -79,6 +80,7 @@ public:
     void DrawButton(D2DEngine& gfx, const Palette& p, D2D1_RECT_F r, const std::string& id,
                     const std::string& text, bool primary, std::function<void()> onClick,
                     const std::string& tip = "", bool overlay = false);
+    float MeasureSegGroupWidth(D2DEngine& gfx, const std::vector<SelectOption>& opts);
     void DrawSegGroup(D2DEngine& gfx, const Palette& p, float x, float y, float h,
                       const std::vector<SelectOption>& opts, const std::string& activeVal,
                       const std::string& idPrefix, std::function<void(const std::string&)> onPick,

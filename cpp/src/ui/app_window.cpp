@@ -215,6 +215,135 @@ bool AppWindow::CaptureToPng(const std::string& outPath) {
     return gfx_.SaveLastBufferToPng(outPath);
 }
 
+bool AppWindow::AuditLayoutInvariants(std::string& reportOut) {
+    if (!hwnd_) return false;
+    int fails = 0;
+    std::string log;
+
+    auto findHit = [&](const std::string& id) -> const HitZone* {
+        for (const auto& h : hits_) if (h.id == id) return &h;
+        return nullptr;
+    };
+    auto checkRects = [&](const std::string& scene, bool overlayOnly) {
+        int outOfBounds = 0, overlaps = 0;
+        std::vector<const HitZone*> active;
+        for (const auto& h : hits_) {
+            if (overlayOnly && !h.is_overlay) continue;
+            if (!overlayOnly && h.is_overlay) continue;
+            if (h.rect.right <= h.rect.left || h.rect.bottom <= h.rect.top) continue;
+            if (h.rect.left < -0.5f || h.rect.right > winW_ + 0.5f) {
+                outOfBounds++;
+                log += "  [OOB] " + scene + " id=" + h.id + " x=[" + std::to_string((int)h.rect.left) + "," + std::to_string((int)h.rect.right) + "] winW=" + std::to_string((int)winW_) + "\n";
+            }
+            if (overlayOnly && (h.rect.top < -0.5f || h.rect.bottom > winH_ + 0.5f)) {
+                outOfBounds++;
+                log += "  [OOB-Y] " + scene + " id=" + h.id + " y=[" + std::to_string((int)h.rect.top) + "," + std::to_string((int)h.rect.bottom) + "] winH=" + std::to_string((int)winH_) + "\n";
+            }
+            active.push_back(&h);
+        }
+        auto isNestedRowNote = [](const std::string& a, const std::string& b) {
+            return (a.rfind("rec_row_", 0) == 0 && b.rfind("rec_note_", 0) == 0) ||
+                   (b.rfind("rec_row_", 0) == 0 && a.rfind("rec_note_", 0) == 0) ||
+                   (a.rfind("mrow_", 0) == 0 && b.rfind("mnote_", 0) == 0) ||
+                   (b.rfind("mrow_", 0) == 0 && a.rfind("mnote_", 0) == 0);
+        };
+        for (size_t i = 0; i < active.size(); i++) {
+            for (size_t j = i + 1; j < active.size(); j++) {
+                if (isNestedRowNote(active[i]->id, active[j]->id)) continue;
+                const auto& a = active[i]->rect;
+                const auto& b = active[j]->rect;
+                float ox = std::min(a.right, b.right) - std::max(a.left, b.left);
+                float oy = std::min(a.bottom, b.bottom) - std::max(a.top, b.top);
+                if (ox > 1.0f && oy > 1.0f) {
+                    overlaps++;
+                    log += "  [OVERLAP] " + scene + " " + active[i]->id + " vs " + active[j]->id + "\n";
+                }
+            }
+        }
+        if (outOfBounds > 0 || overlaps > 0) fails += outOfBounds + overlaps;
+    };
+
+    auto checkRightEdgeAligned = [&](const std::string& scene, const std::string& idA, const std::string& idB) {
+        const HitZone* a = findHit(idA);
+        const HitZone* b = findHit(idB);
+        if (!a || !b) return;
+        if (std::fabs(a->rect.right - b->rect.right) > 1.0f) {
+            fails++;
+            log += "  [ALIGN-R] " + scene + " " + idA + "(" + std::to_string((int)a->rect.right) + ") != " + idB + "(" + std::to_string((int)b->rect.right) + ")\n";
+        }
+    };
+    auto checkSameRow = [&](const std::string& scene, const std::string& idA, const std::string& idB) {
+        const HitZone* a = findHit(idA);
+        const HitZone* b = findHit(idB);
+        if (!a || !b) return;
+        float ca = (a->rect.top + a->rect.bottom) * 0.5f;
+        float cb = (b->rect.top + b->rect.bottom) * 0.5f;
+        if (std::fabs(ca - cb) > 1.0f) {
+            fails++;
+            log += "  [ALIGN-Y] " + scene + " " + idA + "(cy=" + std::to_string((int)ca) + ") != " + idB + "(cy=" + std::to_string((int)cb) + ")\n";
+        }
+    };
+
+    auto renderOne = [&]() {
+        HDC dc = GetDC(hwnd_);
+        if (dc) {
+            RenderFrame(dc, nullptr);
+            ReleaseDC(hwnd_, dc);
+        }
+    };
+
+    float s = gfx_.DpiScale();
+    struct SizeCase { const char* name; int cw; int ch; };
+    SizeCase sizes[2] = { { "Default_1180x780", 1164, 741 }, { "Min_1040x620", 1040, 620 } };
+
+    for (const auto& sc : sizes) {
+        RECT rc{ 0, 0, (LONG)std::lround(sc.cw * s), (LONG)std::lround(sc.ch * s) };
+        AdjustWindowRectEx(&rc, (DWORD)GetWindowLongW(hwnd_, GWL_STYLE), FALSE, (DWORD)GetWindowLongW(hwnd_, GWL_EXSTYLE));
+        SetWindowPos(hwnd_, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+        // 1. Report + Pro Expanded
+        CloseModal(); SetProExpanded(true); SwitchTab("report"); ScrollTo(0); renderOne();
+        checkRects(std::string(sc.name) + ":report_pro", false);
+        checkSameRow(std::string(sc.name) + ":topbar", "btn_refresh", "btn_about");
+        checkSameRow(std::string(sc.name) + ":topbar", "btn_theme", "btn_dir");
+
+        // 2. Trends
+        SetProExpanded(false); SwitchTab("trends"); ScrollTo(0); renderOne();
+        checkRects(std::string(sc.name) + ":trends", false);
+        checkSameRow(std::string(sc.name) + ":trends_bar", "dd_tr_map", "dd_tr_dur");
+        checkSameRow(std::string(sc.name) + ":trends_bar", "dd_tr_days", "btn_add_ms");
+
+        // 3. Matches
+        SwitchTab("matches"); ScrollTo(0); renderOne();
+        checkRects(std::string(sc.name) + ":matches", false);
+        checkSameRow(std::string(sc.name) + ":matches_bar", "dd_m_map", "dd_m_dur");
+
+        // 4. All 4 Modals (right-edge alignment + bounds + no overlap)
+        OpenDirModal(); renderOne();
+        checkRects(std::string(sc.name) + ":modal_dir", true);
+        checkRightEdgeAligned(std::string(sc.name) + ":modal_dir", "m_close", "m_apply");
+        checkRightEdgeAligned(std::string(sc.name) + ":modal_dir", "m_browse", "m_apply");
+
+        OpenMilestoneModal(nullptr); renderOne();
+        checkRects(std::string(sc.name) + ":modal_ms", true);
+        checkRightEdgeAligned(std::string(sc.name) + ":modal_ms", "ms_close", "ms_save");
+
+        if (currentMatch_) {
+            OpenMatchNoteModal(*currentMatch_); renderOne();
+            checkRects(std::string(sc.name) + ":modal_note", true);
+            checkRightEdgeAligned(std::string(sc.name) + ":modal_note", "mn_close", "mn_save");
+        }
+
+        OpenAboutModal(); renderOne();
+        checkRects(std::string(sc.name) + ":modal_about", true);
+        checkRightEdgeAligned(std::string(sc.name) + ":modal_about", "ab_close_x", "ab_done");
+        CloseModal();
+    }
+
+    reportOut = "LAYOUT_AUDIT: " + std::string(fails == 0 ? "PASS" : "FAIL") + " (violations=" + std::to_string(fails) + ")\n" + log;
+    return fails == 0;
+}
+
 void AppWindow::RunStressStep(int iter) {
     const char* tabs[3] = { "report", "trends", "matches" };
     SwitchTab(tabs[iter % 3]);
@@ -724,6 +853,14 @@ void AppWindow::DrawButton(D2DEngine& gfx, const Palette& p, D2D1_RECT_F r, cons
     RegisterHit(r, id, std::move(onClick), tip, overlay);
 }
 
+float AppWindow::MeasureSegGroupWidth(D2DEngine& gfx, const std::vector<SelectOption>& opts) {
+    float totalW = 4.0f;
+    for (const auto& o : opts) {
+        totalW += std::ceil(gfx.MeasureTextWidth(o.label, 12.5f, 600)) + 20.0f;
+    }
+    return totalW;
+}
+
 void AppWindow::DrawSegGroup(D2DEngine& gfx, const Palette& p, float x, float y, float h,
                              const std::vector<SelectOption>& opts, const std::string& activeVal,
                              const std::string& idPrefix, std::function<void(const std::string&)> onPick,
@@ -819,9 +956,9 @@ void AppWindow::RenderTopBar(D2DEngine& gfx, const Palette& p, float W) {
         SwitchTab("report");
     });
 
-    // Static subtle version label beside brand (single unambiguous About entry is on the top-right)
+    // Static subtle version label baseline-aligned with 16px CS2Log brand title
     gfx.DrawTextStr(std::string("v") + AppUpdater::kAppVersion,
-                    D2D1::RectF(x0 + 102.0f, 17.0f, x0 + 160.0f, 37.0f), 11.5f, 400, p.text_muted);
+                    D2D1::RectF(x0 + 100.0f, 19.5f, x0 + 160.0f, 38.5f), 11.5f, 400, p.text_muted);
 
     // Dead-center tabs
     float cx = W * 0.5f;
@@ -1218,54 +1355,54 @@ void AppWindow::SyncModalEditControls() {
         float mh = 510.0f;
         float mx = (winW_ - mw) * 0.5f;
         float my = (winH_ - mh) * 0.5f;
-        float ex = mx + 24.0f, ey = my + 346.0f, ew = mw - 134.0f;
+        float ex = mx + 32.0f, ey = my + 347.0f, ew = mw - 144.0f;
         if (!hEditPath_) {
             hEditPath_ = CreateWindowExW(0, L"EDIT", Utf8ToWide(core_.log_dir).c_str(),
-                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, px(ex), px(ey), px(ew), px(24), hwnd_, (HMENU)3001, GetModuleHandleW(nullptr), nullptr);
+                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, px(ex), px(ey), px(ew), px(20), hwnd_, (HMENU)3001, GetModuleHandleW(nullptr), nullptr);
             SendMessageW(hEditPath_, WM_SETFONT, (WPARAM)hEditFont_, TRUE);
         } else {
-            MoveWindow(hEditPath_, px(ex), px(ey), px(ew), px(24), TRUE);
+            MoveWindow(hEditPath_, px(ex), px(ey), px(ew), px(20), TRUE);
         }
     } else if (modal_ == ModalType::Milestone) {
         float mw = 480.0f, mh = msUseNow_ ? 360.0f : 434.0f;
         float mx = (winW_ - mw) * 0.5f, my = (winH_ - mh) * 0.5f;
-        float ex = mx + 28.0f, ew = mw - 56.0f;
-        float yTitle = my + 90.0f;
-        float yTime = my + 231.0f;
-        float yNote = msUseNow_ ? (my + 231.0f) : (my + 297.0f);
+        float ex = mx + 32.0f, ew = mw - 64.0f;
+        float yTitle = my + 91.0f;
+        float yTime = my + 233.0f;
+        float yNote = msUseNow_ ? (my + 233.0f) : (my + 299.0f);
 
         if (!hEditMsTitle_) {
             hEditMsTitle_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                px(ex), px(yTitle), px(ew), px(24), hwnd_, (HMENU)3002, GetModuleHandleW(nullptr), nullptr);
+                px(ex), px(yTitle), px(ew), px(20), hwnd_, (HMENU)3002, GetModuleHandleW(nullptr), nullptr);
             SendMessageW(hEditMsTitle_, WM_SETFONT, (WPARAM)hEditFont_, TRUE);
         } else {
-            MoveWindow(hEditMsTitle_, px(ex), px(yTitle), px(ew), px(24), TRUE);
+            MoveWindow(hEditMsTitle_, px(ex), px(yTitle), px(ew), px(20), TRUE);
         }
         if (!hEditMsTime_) {
             hEditMsTime_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
-                px(ex), px(yTime), px(ew), px(24), hwnd_, (HMENU)3003, GetModuleHandleW(nullptr), nullptr);
+                px(ex), px(yTime), px(ew), px(20), hwnd_, (HMENU)3003, GetModuleHandleW(nullptr), nullptr);
             SendMessageW(hEditMsTime_, WM_SETFONT, (WPARAM)hEditFont_, TRUE);
         }
         ShowWindow(hEditMsTime_, msUseNow_ ? SW_HIDE : SW_SHOW);
-        if (!msUseNow_) MoveWindow(hEditMsTime_, px(ex), px(yTime), px(ew), px(24), TRUE);
+        if (!msUseNow_) MoveWindow(hEditMsTime_, px(ex), px(yTime), px(ew), px(20), TRUE);
 
         if (!hEditMsNote_) {
             hEditMsNote_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                px(ex), px(yNote), px(ew), px(24), hwnd_, (HMENU)3004, GetModuleHandleW(nullptr), nullptr);
+                px(ex), px(yNote), px(ew), px(20), hwnd_, (HMENU)3004, GetModuleHandleW(nullptr), nullptr);
             SendMessageW(hEditMsNote_, WM_SETFONT, (WPARAM)hEditFont_, TRUE);
         } else {
-            MoveWindow(hEditMsNote_, px(ex), px(yNote), px(ew), px(24), TRUE);
+            MoveWindow(hEditMsNote_, px(ex), px(yNote), px(ew), px(20), TRUE);
         }
     } else if (modal_ == ModalType::MatchNote) {
         float mw = 440.0f, mh = 276.0f;
         float mx = (winW_ - mw) * 0.5f, my = (winH_ - mh) * 0.5f;
-        float ex = mx + 28.0f, ey = my + 87.0f, ew = mw - 56.0f;
+        float ex = mx + 32.0f, ey = my + 89.0f, ew = mw - 64.0f;
         if (!hEditMsNote_) {
             hEditMsNote_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                px(ex), px(ey), px(ew), px(24), hwnd_, (HMENU)3005, GetModuleHandleW(nullptr), nullptr);
+                px(ex), px(ey), px(ew), px(20), hwnd_, (HMENU)3005, GetModuleHandleW(nullptr), nullptr);
             SendMessageW(hEditMsNote_, WM_SETFONT, (WPARAM)hEditFont_, TRUE);
         } else {
-            MoveWindow(hEditMsNote_, px(ex), px(ey), px(ew), px(24), TRUE);
+            MoveWindow(hEditMsNote_, px(ex), px(ey), px(ew), px(20), TRUE);
         }
     }
     modalEditsCreated_ = true;

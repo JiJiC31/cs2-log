@@ -20,7 +20,7 @@ struct UpdateCheckResult {
 
 class AppUpdater {
 public:
-    static constexpr const char* kAppVersion = "2.0.2";
+    static constexpr const char* kAppVersion = "2.0.3";
     static constexpr const char* kGiteeReleasesUrl = "https://gitee.com/JiJiC31/cs2-log/releases";
     static constexpr const char* kGithubReleasesUrl = "https://github.com/JiJiC31/cs2-log/releases";
 
