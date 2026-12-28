@@ -309,6 +309,7 @@ MatchRecord JsonToMatch(const JsonValue& o) {
             m.vprof_details.push_back(std::move(d));
         }
     }
+    LogParser::RefreshDerivedMetrics(m);
     return m;
 }
 

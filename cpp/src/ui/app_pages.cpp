@@ -7,10 +7,6 @@
 
 namespace cs2log {
 
-namespace {
-const char* kLowFpsTip = "按 CS2 日志每秒最慢帧中位数 (1s max P50) 换算，专门反映持续或周期性掉帧；如遇扎堆掉帧或菜单 200 帧限帧，数值可能略高于 1% Low";
-} // namespace
-
 // ---------------- Tab 1: Report Page ----------------
 void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, float cw, float& y) {
     if (!currentMatch_) {
@@ -56,13 +52,6 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
     if (!m.map_name.empty() && m.map_name != mapZh) {
         float cw2 = gfx.MeasureTextWidth(m.map_name, 13.0f, 400);
         gfx.DrawTextStr(m.map_name, D2D1::RectF(curX, y + 10.0f, curX + cw2 + 8.0f, y + 31.0f), 13.0f, 400, p.text_muted);
-        curX += cw2 + 16.0f;
-    }
-    if (latestMatchId_ && m.id != *latestMatchId_) {
-        DrawButton(gfx, p, D2D1::RectF(curX, y, curX + 98.0f, y + 32.0f), "back_latest", "返回最新局", false, [this]() {
-            LoadReportData(latestMatchId_);
-            Invalidate();
-        });
     }
 
     DrawButton(gfx, p, D2D1::RectF(x0 + cw - 106.0f, y, x0 + cw, y + 32.0f), "btn_save_card", "保存战报图", true, [this]() {
@@ -81,7 +70,7 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
         bool hasUser = !m.user_note.empty();
         std::string noteLbl = hasUser ? m.user_note : (!effNote.empty() ? (effNote + " · 改备注") : "+ 备注");
         float padH = 8.0f;
-        float nw = std::min(220.0f, gfx.MeasureTextWidth(noteLbl, 13.0f, 400) + padH * 2.0f);
+        float nw = std::min(220.0f, std::ceil(gfx.MeasureTextWidth(noteLbl, 13.0f, 400)) + padH * 2.0f + 6.0f);
         float nx = x0 + metaW + 10.0f;
         float maxRight = x0 + cw - 118.0f;
         if (nx + 52.0f < maxRight) {
@@ -93,7 +82,7 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
                 gfx.StrokeRoundRect(nr, 4.0f, hov ? p.border_strong : p.border);
             }
             D2D1_COLOR_F nc = hasUser ? p.text : (hov ? p.text : p.text_muted);
-            gfx.DrawTextStr(noteLbl, D2D1::RectF(nr.left + padH, nr.top, nr.right - padH, nr.bottom), 13.0f, 400, nc);
+            gfx.DrawTextStr(noteLbl, D2D1::RectF(nr.left + 4.0f, nr.top, nr.right - 4.0f, nr.bottom), 13.0f, 400, nc, TextAlign::Center);
             MatchRecord copyM = m;
             std::string tip = hasUser ? ("备注：" + m.user_note + "（点击编辑或清空）")
                             : (!effNote.empty() ? ("日志自动识别：" + effNote + "（点击自定义备注）")
@@ -119,14 +108,13 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
     gfx.FillRoundRect(D2D1::RectF(x0, y, x0 + cw, y + kh), 6.0f, p.surface);
     gfx.StrokeRoundRect(D2D1::RectF(x0, y, x0 + cw, y + kh), 6.0f, p.border);
 
-    int gap = (m.p1_fps > 0 && m.p01_fps_est) ? (int)std::llround(m.p1_fps - *m.p01_fps_est) : 0;
-    D2D1_COLOR_F p01Col = (m.p1_fps > 0 && m.p01_fps_est && gap >= 100) ? p.bad
-                        : ((m.p1_fps > 0 && m.p01_fps_est && gap >= 80) ? p.warn : p.ok);
+    int p01Sev = MatchPresentation::P01DropSeverity(m);
+    D2D1_COLOR_F p01Col = (p01Sev >= 2) ? p.bad : ((p01Sev == 1) ? p.warn : p.ok);
     double maxDrop = std::max(m.dl_drop_pct.value_or(0.0), m.ul_drop_pct.value_or(0.0));
     D2D1_COLOR_F netCol = !m.ping_p50 ? p.text_muted
                         : (maxDrop >= 1.0 ? p.bad : (maxDrop >= 0.5 ? p.warn : p.text));
 
-    std::string kLbl[4] = { "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包" };
+    std::string kLbl[4] = { "平均帧", "1% Low", "0.1% Low ≈", "延迟 / 丢包" };
     std::string kVal[4] = {
         MatchPresentation::FmtNum(m.avg_fps, 0),
         MatchPresentation::FmtNum(m.p1_fps, 0),
@@ -136,7 +124,7 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
     std::string kSub[4] = {
         m.frame_avg_ms ? ("帧时间 " + MatchPresentation::FmtNum(*m.frame_avg_ms, 2) + " ms") : (std::to_string(m.total_frames) + " 帧"),
         m.frame_p99_ms ? ("慢帧线 " + MatchPresentation::FmtNum(*m.frame_p99_ms, 2) + " ms") : "-",
-        (m.p1_fps > 0 && m.p01_fps_est) ? (gap > 0 ? ("较 1% Low 低 " + std::to_string(gap)) : ("较 1% Low 高 " + std::to_string(std::abs(gap)))) : "-",
+        MatchPresentation::FormatP01GapText(m),
         m.ping_p50 ? ("丢包 " + MatchPresentation::FmtNum(maxDrop, 2) + "%" + (m.dl_jitter_lt1_pct ? (" · 稳定率 " + MatchPresentation::FmtNum(*m.dl_jitter_lt1_pct, 1) + "%") : ""))
                    : (m.mode_tag == "offline" ? "本地对局" : "无网络记录")
     };
@@ -148,7 +136,7 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
         if (i > 0) gfx.DrawLine(std::round(kx) + 0.5f, y, std::round(kx) + 0.5f, y + kh, p.border, 1.0f);
         D2D1_RECT_F lr = D2D1::RectF(kx + 24.0f, y + 12.0f, kx + kw - 12.0f, y + 32.0f);
         gfx.DrawTextStr(kLbl[i], lr, 13.0f, 400, p.text_sec);
-        if (i == 2) RegisterHit(lr, "kpi_p01_tip", nullptr, kLowFpsTip);
+        if (i == 2) RegisterHit(lr, "kpi_p01_tip", nullptr, MatchPresentation::P01TooltipText());
         bool isOff = (i == 3 && !m.ping_p50);
         gfx.DrawTextStr(kVal[i], D2D1::RectF(kx + 24.0f, isOff ? y + 40.0f : y + 32.0f, kx + kw - 12.0f, y + 76.0f),
                         isOff ? 24.0f : 34.0f, 700, kCol[i]);
@@ -260,7 +248,7 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
             { "avg_ms", "平均耗时" }
         };
         std::vector<std::string> vTips = {
-            "每 1 秒最慢帧的常规耗时（日志 1s max P50，对应 0.1% Low）",
+            "每 1 秒最慢帧的中位耗时（日志 1s max P50，专抓 1 Hz 周期掉帧）",
             "对局中偶发剧烈卡顿时的峰值耗时（日志 1s max P95，约每 20 秒最卡那一瞬）",
             "整局单帧平均耗时（日志 Avg）"
         };
@@ -377,7 +365,7 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
     // Columns (10 columns: Time, Map, Mode/Source, Note, Duration, Avg, 1% Low, 0.1% Low, Ping/Loss, Status)
     // Guaranteed to fit within cw - 20 without clipping past the right edge
     float innerW = std::max(320.0f, cw - 20.0f);
-    float fixedSum = 92 + 68 + 68 + 60 + 62 + 68 + 96; // 514
+    float fixedSum = 92 + 68 + 68 + 60 + 62 + 86 + 96; // 532
     float colW[10];
     if (innerW >= fixedSum + 280.0f) {
         float remW = innerW - fixedSum;
@@ -388,25 +376,25 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
         colW[4] = 68;           // Duration
         colW[5] = 60;           // Avg
         colW[6] = 62;           // 1% Low
-        colW[7] = 68;           // 0.1% Low
+        colW[7] = 86;           // 0.1% Low ≈
         colW[8] = 96;           // Ping / Loss
         colW[9] = remW * 0.50f; // Status (clean, uncrowded)
     } else {
-        float base[10] = { 92, 68, 68, 72, 68, 60, 62, 68, 96, 140 };
-        float sumB = 794.0f;
+        float base[10] = { 92, 68, 68, 72, 68, 60, 62, 86, 96, 140 };
+        float sumB = 812.0f;
         for (int i = 0; i < 10; i++) colW[i] = innerW * (base[i] / sumB);
     }
     float colX[10];
     colX[0] = x0 + 10.0f;
     for (int i = 1; i < 10; i++) colX[i] = colX[i - 1] + colW[i - 1];
 
-    const char* hdr[10] = { "时间", "地图", "类型", "备注", "时长", "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包", "状态" };
+    const char* hdr[10] = { "时间", "地图", "类型", "备注", "时长", "平均帧", "1% Low", "0.1% Low ≈", "延迟 / 丢包", "状态" };
     TextAlign alg[10] = { TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Left };
     for (int i = 0; i < 10; i++) {
         float lx = colX[i] + (i == 9 ? 16.0f : (i == 3 ? 6.0f : 0.0f));
         D2D1_RECT_F hr = D2D1::RectF(lx, y, colX[i] + colW[i], y + 28.0f);
         gfx.DrawTextStr(hdr[i], hr, 12.5f, 400, p.text_muted, alg[i]);
-        if (i == 7) RegisterHit(hr, "rec_p01_tip", nullptr, kLowFpsTip);
+        if (i == 7) RegisterHit(hr, "rec_p01_tip", nullptr, MatchPresentation::P01TooltipText());
     }
     y += 30.0f;
     gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
@@ -516,7 +504,7 @@ void AppWindow::RenderTrendsPage(D2DEngine& gfx, const Palette& p, float x0, flo
 
     struct LegSpec { const char* lbl; D2D1_COLOR_F col; bool* flag; const char* id; const char* tip; };
     LegSpec legs[3] = {
-        { "0.1% Low", p.ok, &trendChart_.show_p01, "leg_p01", kLowFpsTip },
+        { "0.1% Low ≈", p.ok, &trendChart_.show_p01, "leg_p01", MatchPresentation::P01TooltipText() },
         { "1% Low", p.blue, &trendChart_.show_p1, "leg_p1", "" },
         { "平均帧", p.accent, &trendChart_.show_avg, "leg_avg", "" }
     };
@@ -610,7 +598,7 @@ void AppWindow::RenderTrendsPage(D2DEngine& gfx, const Palette& p, float x0, flo
         abRow("对局数", std::to_string(abResult_->before.count), std::to_string(abResult_->after.count), "-", p.text_muted, false);
         abMetric("平均帧", abResult_->before.avg_fps.avg, abResult_->after.avg_fps.avg, 0, false);
         abMetric("1% Low", abResult_->before.p1_fps.avg, abResult_->after.p1_fps.avg, 0, false);
-        abMetric("0.1% Low", abResult_->before.p01_fps_est.avg, abResult_->after.p01_fps_est.avg, 0, false);
+        abMetric("0.1% Low ≈", abResult_->before.p01_fps_est.avg, abResult_->after.p01_fps_est.avg, 0, false);
         abMetric("显卡提交 (ms)", abResult_->before.present_1s50_ms.avg, abResult_->after.present_1s50_ms.avg, 2, true);
     }
 
@@ -725,7 +713,7 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
     // Columns (11 columns: Time, Map, Type, Note, Duration, Avg, 1% Low, 0.1% Low, Gap, Ping/Loss, Status)
     // Guaranteed to fit inside cw - 20 without ever overflowing off the right edge
     float innerW = std::max(320.0f, cw - 20.0f);
-    float fixedSum = 92 + 68 + 68 + 60 + 62 + 68 + 54 + 96; // 568
+    float fixedSum = 92 + 68 + 68 + 60 + 62 + 86 + 54 + 96; // 586
     float colW[11];
     if (innerW >= fixedSum + 260.0f) {
         float remW = innerW - fixedSum;
@@ -736,20 +724,20 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
         colW[4] = 68;           // Duration
         colW[5] = 60;           // Avg
         colW[6] = 62;           // 1% Low
-        colW[7] = 68;           // 0.1% Low
+        colW[7] = 86;           // 0.1% Low ≈ (+ sort arrow room)
         colW[8] = 54;           // Gap
         colW[9] = 96;           // Ping / Loss
         colW[10] = remW * 0.50f; // Status (dedicated diagnostic column)
     } else {
-        float base[11] = { 92, 64, 68, 68, 68, 60, 62, 68, 54, 96, 128 };
-        float sumB = 828.0f;
+        float base[11] = { 92, 64, 68, 68, 68, 60, 62, 86, 54, 96, 128 };
+        float sumB = 846.0f;
         for (int i = 0; i < 11; i++) colW[i] = innerW * (base[i] / sumB);
     }
     float colX[11];
     colX[0] = x0 + 10.0f;
     for (int i = 1; i < 11; i++) colX[i] = colX[i - 1] + colW[i - 1];
 
-    const char* hdrs[11] = { "时间", "地图", "类型", "备注", "时长", "平均帧", "1% Low", "0.1% Low", "落差", "延迟 / 丢包", "状态" };
+    const char* hdrs[11] = { "时间", "地图", "类型", "备注", "时长", "平均帧", "1% Low", "0.1% Low ≈", "落差", "延迟 / 丢包", "状态" };
     const char* sKeys[11] = { "ended_at", "", "", "", "valid_sec", "avg_fps", "p1_fps", "p01_fps_est", "gap", "ping_p50", "" };
     TextAlign alg[11] = { TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Left };
 
@@ -766,7 +754,7 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
                 else { matchSortField_ = sk; matchSortDesc_ = (sk != "ping_p50"); }
                 SortMatchesCache();
                 Invalidate();
-            }, i == 7 ? kLowFpsTip : "");
+            }, i == 7 ? MatchPresentation::P01TooltipText() : "");
         }
     }
     y += 32.0f;
@@ -791,9 +779,10 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
             if (rowHov) gfx.FillRect(rr, p.surface_hover);
 
             std::optional<int> gap;
-            if (m.p1_fps > 0 && m.p01_fps_est) gap = (int)std::llround(m.p1_fps - *m.p01_fps_est);
-            D2D1_COLOR_F gapCol = (gap && *gap >= 100) ? p.bad : ((gap && *gap >= 80) ? p.warn : ((gap && *gap < 0) ? p.text_muted : p.text));
-            std::string gapTxt = gap ? (*gap > 0 ? ("-" + std::to_string(*gap)) : ("+" + std::to_string(std::abs(*gap)))) : "-";
+            if (m.p1_fps > 0 && m.p01_fps_est) gap = std::max(0, (int)std::llround(m.p1_fps - *m.p01_fps_est));
+            int p01Sev = MatchPresentation::P01DropSeverity(m);
+            D2D1_COLOR_F gapCol = (p01Sev >= 2) ? p.bad : ((p01Sev == 1) ? p.warn : ((gap && *gap == 0) ? p.text_muted : p.text));
+            std::string gapTxt = gap ? (*gap > 0 ? ("-" + std::to_string(*gap)) : "0") : "-";
             std::string netStr = m.ping_p50 ? (std::to_string(*m.ping_p50) + "ms / " + MatchPresentation::FmtNum(std::max(m.dl_drop_pct.value_or(0.0), m.ul_drop_pct.value_or(0.0)), 1) + "%") : "-";
             auto st = MatchPresentation::GetShortStatus(m);
             std::string effNote = MatchPresentation::EffectiveNote(m);

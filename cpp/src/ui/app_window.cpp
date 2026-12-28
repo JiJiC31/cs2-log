@@ -1084,7 +1084,7 @@ void AppWindow::RenderTooltip(D2DEngine& gfx, const Palette& p, float W, float H
             };
             row("平均帧", MatchPresentation::FmtNum(d->avg_fps, 0), p.accent);
             row("1% Low", MatchPresentation::FmtNum(d->p1_fps, 0), p.blue);
-            row("0.1% Low", MatchPresentation::FmtNum(d->p01_fps_est, 0), p.ok);
+            row("0.1% Low ≈", MatchPresentation::FmtNum(d->p01_fps_est, 0), p.ok);
             if (showSt) {
                 gfx.DrawTextStr(st.text, D2D1::RectF(tr.left + 12.0f, y + 2.0f, tr.right - 12.0f, y + 20.0f), 11.5f, 400, st.level == "bad" ? p.bad : p.warn);
                 y += 20.0f;

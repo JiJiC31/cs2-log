@@ -34,6 +34,9 @@ public:
     static std::string FmtMilestoneTime(const std::string& s);
     static std::string FmtDisplayModeSimple(const std::string& mode);
     static std::string FmtDisplayModeRaw(const std::string& mode);
+    static std::string FormatP01GapText(const MatchRecord& m);
+    static int P01DropSeverity(const MatchRecord& m);
+    static const char* P01TooltipText();
 
     static bool IsRecentMatch(const MatchRecord& m);
     static StatusInfo GetShortStatus(const MatchRecord& m);

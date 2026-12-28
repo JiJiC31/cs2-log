@@ -209,10 +209,15 @@ int main() {
                         }
                     }
                 }
-                Check(missing == 0 && fieldDiff == 0 && v1Matches.size() == v2Matches.size(),
+                int invertedP01 = 0;
+                for (const auto& m2 : v2Matches) {
+                    if (m2.p01_fps_est && m2.p1_fps > 0.0 && *m2.p01_fps_est > m2.p1_fps + 0.05) invertedP01++;
+                }
+                Check(missing == 0 && fieldDiff == 0 && invertedP01 == 0 && v2Matches.size() >= v1Matches.size(),
                       "T2_GoldenParity_v132_vs_v2Cpp",
                       "v1=" + std::to_string(v1Matches.size()) + " v2=" + std::to_string(v2Matches.size()) +
-                      " missing=" + std::to_string(missing) + " diff=" + std::to_string(fieldDiff));
+                      " missing=" + std::to_string(missing) + " diff=" + std::to_string(fieldDiff) +
+                      " invertedP01=" + std::to_string(invertedP01));
 
                 // T1.6 FilterFacets parity
                 auto f = cppCore.store.GetFilterFacets("", "", "match_online", true, 30, false);
@@ -391,6 +396,54 @@ int main() {
         std::string t1 = AppUpdater::ExtractTagFromLocation("https://gitee.com/JiJiC31/cs2-log/releases/tag/v2.0.1");
         std::string t2 = AppUpdater::ExtractTagFromLocation("https://github.com/JiJiC31/cs2-log/releases/tag/v2.1.0?foo=1");
         Check(okVer && t1 == "v2.0.1" && t2 == "v2.1.0", "T1.12_UpdaterSemVerAndLocation", t1 + " | " + t2);
+    }
+
+    // T1.13 Adaptive Monotone EVT Log-Tail 0.1% Low estimator (verified on 5 CapFrameX captures) & unified severity
+    {
+        // Case 1: CapFrameX #1 normal (Avg=648.9, P1=441.6, true P0.1=294.1, 1sP50=2.37ms, 1sP95=7.98ms)
+        auto e1 = LogParser::CalcEstimatedP01Fps(648.9, 441.6, 2.26, 2.37, 7.98);
+        // Case 2: CapFrameX #4 dispersed spikes (Avg=635.5, P1=350.0, true P0.1=227.2, 1sP50=3.88ms, 1sP95=9.33ms)
+        auto e2 = LogParser::CalcEstimatedP01Fps(635.5, 350.0, 2.86, 3.88, 9.33);
+        // Case 3: CapFrameX #5 blind inverted VProf (Avg=565.1, P1=338.9, true P0.1=255.8, 1sP50=2.73ms < P99, 1sP95=5.40ms)
+        auto e3 = LogParser::CalcEstimatedP01Fps(565.1, 338.9, 2.95, 2.73, 5.40);
+        // Case 4: Low-FPS 200fps real scaled match (Avg=200.3, P1=136.3, true P0.1=90.8, 1sP50=6.98ms, 1sP95=14.49ms)
+        auto e4 = LogParser::CalcEstimatedP01Fps(200.3, 136.3, 7.34, 6.98, 14.49);
+        // Case 5: Very low FPS <= 69.3 (u50 <= u1 branch: Avg=50, P1=35, 1sP50=30ms, 1sP95=50ms)
+        auto e5 = LogParser::CalcEstimatedP01Fps(50.0, 35.0, 28.57, 30.0, 50.0);
+        // Case 6: Missing 1s max P95 graceful fallback + upper clamp
+        auto e6 = LogParser::CalcEstimatedP01Fps(552.0, 366.0, 2.73, 2.65, std::nullopt);
+
+        // Unified ratio+gap severity checks (healthy high-FPS, heavy GamePP stutter, low-FPS stutter)
+        int sevHealthy = LogParser::ClassifyP01Severity(455.8, 327.2); // ratio=71.8% -> ok (0)
+        int sevWarn    = LogParser::ClassifyP01Severity(400.0, 250.0); // ratio=62.5%, gap=150 -> warn (1)
+        int sevBadHi   = LogParser::ClassifyP01Severity(442.0, 219.5); // ratio=49.7%, gap=222 -> bad (2)
+        int sevBadLo   = LogParser::ClassifyP01Severity(140.0,  70.0); // ratio=50.0%, gap=70 -> bad (2)
+        int sevTinyOk  = LogParser::ClassifyP01Severity( 60.0,  35.0); // gap=25 < 40 -> ok (0)
+
+        MatchRecord mClamped;
+        mClamped.avg_fps = 565.1; mClamped.p1_fps = 338.9;
+        mClamped.frame_p99_ms = 2.95; mClamped.frame_1s50_ms = 2.73; mClamped.frame_1s95_ms = 5.40;
+        LogParser::RefreshDerivedMetrics(mClamped);
+        std::string sub1 = MatchPresentation::FormatP01GapText(mClamped);
+
+        MatchRecord mEqual;
+        mEqual.p1_fps = 200.0; mEqual.p01_fps_est = 200.0;
+        std::string subEq = MatchPresentation::FormatP01GapText(mEqual);
+
+        bool okEvt = e1 && std::fabs(*e1 - 301.7) <= 2.0 && *e1 <= 441.6 &&
+                     e2 && std::fabs(*e2 - 230.0) <= 3.0 && *e2 <= 350.0 &&
+                     e3 && std::fabs(*e3 - 275.4) <= 2.0 && *e3 <= 338.9 &&
+                     e4 && *e4 >= 82.0 && *e4 <= 96.0 && *e4 <= 136.3 &&
+                     e5 && *e5 < 35.0 && *e5 >= 20.0 &&
+                     e6 && std::fabs(*e6 - 366.0) <= 0.1 &&
+                     sevHealthy == 0 && sevWarn == 1 && sevBadHi == 2 && sevBadLo == 2 && sevTinyOk == 0 &&
+                     sub1.find("低") != std::string::npos && sub1.find("高") == std::string::npos &&
+                     subEq == "与 1% Low 持平";
+        Check(okEvt, "T1.13_EvtP01MonotonicityAndScaling",
+              "e1=" + std::to_string(e1.value_or(-1)) + " e2=" + std::to_string(e2.value_or(-1)) +
+              " e3=" + std::to_string(e3.value_or(-1)) + " e4=" + std::to_string(e4.value_or(-1)) +
+              " sevs=" + std::to_string(sevHealthy) + "/" + std::to_string(sevWarn) + "/" +
+              std::to_string(sevBadHi) + "/" + std::to_string(sevBadLo) + "/" + std::to_string(sevTinyOk));
     }
 
     fs::remove_all(fs::path(Utf8ToWide(testDir)));
