@@ -249,6 +249,13 @@ void D2DEngine::EndFrameAndBlit(HDC paintDc) {
     }
 }
 
+void D2DEngine::ReleaseSurface() {
+    SafeRel(&bmpRt_);
+    memDc_ = nullptr;
+    dibBits_ = nullptr;
+    bufW_ = 0; bufH_ = 0; stride_ = 0;
+}
+
 bool D2DEngine::SaveLastBufferToPng(const std::string& outPath) {
     if (!dibBits_ || bufW_ <= 0 || bufH_ <= 0) return false;
     return SaveBgra32ToPng(dibBits_, bufW_, bufH_, stride_, bottomUp_, outPath);

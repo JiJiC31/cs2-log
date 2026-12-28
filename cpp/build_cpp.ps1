@@ -63,8 +63,8 @@ if ($cl) {
         "/Fe:$OutExe",
         "/link", "/SUBSYSTEM:WINDOWS", "/LTCG", "/OPT:REF", "/OPT:ICF",
         "dwrite.lib", "windowscodecs.lib", "dwmapi.lib",
-        "psapi.lib", "user32.lib", "gdi32.lib", "shell32.lib",
-        "comdlg32.lib", "advapi32.lib", "ole32.lib"
+        "psapi.lib", "user32.lib", "gdi32.lib",
+        "advapi32.lib", "ole32.lib"
     )
     & cl.exe @args
     if ($LASTEXITCODE -ne 0) { throw "cl.exe failed" }
@@ -83,8 +83,8 @@ if ($cl) {
     ) + $sources + @(
         $resObjO, "-o", $OutExe,
         "-ldwrite", "-lwindowscodecs", "-ldwmapi",
-        "-lpsapi", "-luser32", "-lgdi32", "-lshell32",
-        "-lcomdlg32", "-ladvapi32", "-lole32"
+        "-lpsapi", "-luser32", "-lgdi32",
+        "-ladvapi32", "-lole32"
     )
     & $clang @args
     if ($LASTEXITCODE -ne 0) { throw "clang++ failed" }

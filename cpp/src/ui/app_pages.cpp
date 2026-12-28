@@ -93,9 +93,10 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
 
     int gap = (m.p1_fps > 0 && m.p01_fps_est) ? (int)std::llround(m.p1_fps - *m.p01_fps_est) : 0;
     D2D1_COLOR_F p01Col = (m.p1_fps > 0 && m.p01_fps_est && gap >= 100) ? p.bad
-                        : ((m.p1_fps > 0 && m.p01_fps_est && gap >= 80) ? p.warn : p.text);
+                        : ((m.p1_fps > 0 && m.p01_fps_est && gap >= 80) ? p.warn : p.ok);
     double maxDrop = std::max(m.dl_drop_pct.value_or(0.0), m.ul_drop_pct.value_or(0.0));
-    D2D1_COLOR_F netCol = (m.ping_p50 && maxDrop >= 1.0) ? p.bad : ((m.ping_p50 && maxDrop >= 0.5) ? p.warn : p.text);
+    D2D1_COLOR_F netCol = !m.ping_p50 ? p.text_muted
+                        : (maxDrop >= 1.0 ? p.bad : (maxDrop >= 0.5 ? p.warn : p.text));
 
     std::string kLbl[4] = { "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包" };
     std::string kVal[4] = {
@@ -111,7 +112,7 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
         m.ping_p50 ? ("丢包 " + MatchPresentation::FmtNum(maxDrop, 2) + "%" + (m.dl_jitter_lt1_pct ? (" · 稳定率 " + MatchPresentation::FmtNum(*m.dl_jitter_lt1_pct, 1) + "%") : ""))
                    : (m.mode_tag == "offline" ? "本地对局" : "无网络记录")
     };
-    D2D1_COLOR_F kCol[4] = { p.text, p.text, p01Col, netCol };
+    D2D1_COLOR_F kCol[4] = { p.accent, p.blue, p01Col, netCol };
 
     float kw = cw / 4.0f;
     for (int i = 0; i < 4; i++) {

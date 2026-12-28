@@ -4,6 +4,7 @@
 
 #include <commdlg.h>
 #include <dwmapi.h>
+#include <malloc.h>
 #include <shlobj.h>
 #include <windowsx.h>
 #include <algorithm>
@@ -130,6 +131,13 @@ void AppWindow::SwitchTab(const std::string& tab) {
     activeTab_ = tab;
     scrollY_ = 0.0f;
     dropdown_.reset();
+    if (tab == "matches") {
+        if (!matchesLoaded_) LoadMatchesData();
+    } else if (matchesLoaded_) {
+        allMatches_.clear();
+        allMatches_.shrink_to_fit();
+        matchesLoaded_ = false;
+    }
     Invalidate();
 }
 
@@ -203,6 +211,12 @@ void AppWindow::CopyToClipboard(const std::string& utf8) {
 
 void AppWindow::SaveShareCardDialog() {
     if (!currentMatch_) return;
+    HMODULE hComdlg = LoadLibraryW(L"comdlg32.dll");
+    if (!hComdlg) return;
+    typedef BOOL (WINAPI *FnGetSaveFileNameW)(LPOPENFILENAMEW);
+    auto fnSave = (FnGetSaveFileNameW)GetProcAddress(hComdlg, "GetSaveFileNameW");
+    if (!fnSave) { FreeLibrary(hComdlg); return; }
+
     wchar_t fileBuf[MAX_PATH] = {};
     std::string defName = "CS2Log_" + (currentMatch_->map_name.empty() ? "match" : currentMatch_->map_name) + ".png";
     std::wstring defW = Utf8ToWide(defName);
@@ -215,8 +229,8 @@ void AppWindow::SaveShareCardDialog() {
     ofn.lpstrFile = fileBuf;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrDefExt = L"png";
-    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    if (GetSaveFileNameW(&ofn)) {
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (fnSave(&ofn)) {
         std::string path = WideToUtf8(fileBuf);
         if (ExportMatchShareCardPng(*currentMatch_, path, isLight_, &core_.hardware)) {
             ShowToast("已保存战报图");
@@ -227,14 +241,22 @@ void AppWindow::SaveShareCardDialog() {
 }
 
 void AppWindow::BrowseDirDialog() {
+    HMODULE hShell = LoadLibraryW(L"shell32.dll");
+    if (!hShell) return;
+    typedef PIDLIST_ABSOLUTE (WINAPI *FnBrowse)(LPBROWSEINFOW);
+    typedef BOOL (WINAPI *FnPath)(PCIDLIST_ABSOLUTE, LPWSTR);
+    auto fnBrowse = (FnBrowse)GetProcAddress(hShell, "SHBrowseForFolderW");
+    auto fnPath = (FnPath)GetProcAddress(hShell, "SHGetPathFromIDListW");
+    if (!fnBrowse || !fnPath) return;
+
     BROWSEINFOW bi{};
     bi.hwndOwner = hwnd_;
     bi.lpszTitle = L"选择 CS2 日志目录（例如 ...\\game\\csgo）";
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    PIDLIST_ABSOLUTE pidl = fnBrowse(&bi);
     if (pidl) {
         wchar_t pathW[MAX_PATH] = {};
-        if (SHGetPathFromIDListW(pidl, pathW)) {
+        if (fnPath(pidl, pathW)) {
             SetEditTextUtf8(hEditPath_, WideToUtf8(pathW));
         }
         CoTaskMemFree(pidl);
@@ -279,7 +301,8 @@ void AppWindow::ReloadAllData() {
     SyncMatchFilters("none");
     LoadReportData(std::nullopt);
     LoadTrendsData();
-    LoadMatchesData();
+    if (activeTab_ == "matches") LoadMatchesData();
+    else { allMatches_.clear(); allMatches_.shrink_to_fit(); matchesLoaded_ = false; }
 }
 
 void AppWindow::LoadReportData(const std::optional<int>& matchId) {
@@ -508,6 +531,7 @@ void AppWindow::SyncMatchFilters(const std::string& changedField) {
 void AppWindow::LoadMatchesData() {
     allMatches_ = core_.store.ListMatches(steamId_, mMap_, mMode_, mHideNoise_, std::nullopt, mAnomalyOnly_, 5000, 0);
     matchesDisplayLimit_ = 250;
+    matchesLoaded_ = true;
     SortMatchesCache();
 }
 
@@ -1022,9 +1046,22 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_SIZE:
+        if (wp == SIZE_MINIMIZED) {
+            gfx_.ReleaseSurface();
+            _heapmin();
+            HeapCompact(GetProcessHeap(), 0);
+            SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+            return 0;
+        }
         if (modal_ != ModalType::None) SyncModalEditControls();
         Invalidate();
         return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            SetCursor(LoadCursorW(nullptr, isHandCursor_ ? IDC_HAND : IDC_ARROW));
+            return TRUE;
+        }
+        break;
     case WM_GETMINMAXINFO: {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
         mmi->ptMinTrackSize.x = (LONG)(900.0f * gfx_.DpiScale());
@@ -1064,6 +1101,9 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_APP_SYNC_DONE: {
         ReloadAllData();
+        _heapmin();
+        HeapCompact(GetProcessHeap(), 0);
+        SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
         if (pendingToastAfterSync_) {
             if (asyncSyncResult_.matches_added > 0) ShowToast("已同步 " + std::to_string(asyncSyncResult_.matches_added) + " 局新记录");
             else ShowToast("已是最新日志");
@@ -1086,6 +1126,11 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_MOUSEMOVE: {
+        if (!trackingLeave_) {
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd_, 0 };
+            TrackMouseEvent(&tme);
+            trackingLeave_ = true;
+        }
         float x = (float)GET_X_LPARAM(lp) / gfx_.DpiScale();
         float y = (float)GET_Y_LPARAM(lp) / gfx_.DpiScale();
         mouseX_ = x; mouseY_ = y;
@@ -1105,24 +1150,41 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         std::string newHover, newTip;
+        bool clickable = false;
         bool hasOverlay = dropdown_.has_value() || modal_ != ModalType::None;
         for (int i = (int)hits_.size() - 1; i >= 0; i--) {
             if (hasOverlay && !hits_[(size_t)i].is_overlay) continue;
             if (PtInRectF(hits_[(size_t)i].rect, x, y)) {
                 newHover = hits_[(size_t)i].id;
                 newTip = hits_[(size_t)i].tooltip;
+                clickable = static_cast<bool>(hits_[(size_t)i].on_click);
                 break;
             }
+        }
+        bool wantHand = clickable ||
+                        (modal_ == ModalType::None && !dropdown_ && activeTab_ == "trends" && trendChart_.HasHover()) ||
+                        (modal_ == ModalType::None && !dropdown_ && PtInRectF(mainScrollTrack_, x, y));
+        if (wantHand != isHandCursor_) {
+            isHandCursor_ = wantHand;
+            SetCursor(LoadCursorW(nullptr, isHandCursor_ ? IDC_HAND : IDC_ARROW));
         }
         if (newHover != hoverId_ || newTip != hoverTip_) {
             hoverId_ = newHover;
             hoverTip_ = newTip;
-            SetCursor(LoadCursorW(nullptr, (!newHover.empty() || trendChart_.HasHover()) ? IDC_HAND : IDC_ARROW));
             needRedraw = true;
         }
         if (needRedraw) Invalidate();
         return 0;
     }
+    case WM_MOUSELEAVE:
+        trackingLeave_ = false;
+        isHandCursor_ = false;
+        if (!hoverId_.empty() || !hoverTip_.empty() || trendChart_.OnMouseLeave()) {
+            hoverId_.clear();
+            hoverTip_.clear();
+            Invalidate();
+        }
+        return 0;
     case WM_LBUTTONDOWN: {
         float x = (float)GET_X_LPARAM(lp) / gfx_.DpiScale();
         float y = (float)GET_Y_LPARAM(lp) / gfx_.DpiScale();

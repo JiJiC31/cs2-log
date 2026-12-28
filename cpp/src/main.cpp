@@ -5,8 +5,6 @@
 #include "ui/app_window.h"
 
 #include <psapi.h>
-#include <shlobj.h>
-#include <shellapi.h>
 #include <tlhelp32.h>
 #include <cstdio>
 #include <filesystem>
@@ -19,11 +17,16 @@ namespace fs = std::filesystem;
 
 namespace {
 
+std::string GetLocalAppDataDir() {
+    wchar_t buf[MAX_PATH] = {};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) return WideToUtf8(buf);
+    return "";
+}
+
 std::string GetStateDir() {
-    wchar_t ladW[MAX_PATH] = {};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, ladW))) {
-        return WideToUtf8(ladW) + "\\CS2Log";
-    }
+    std::string lad = GetLocalAppDataDir();
+    if (!lad.empty()) return lad + "\\CS2Log";
     return "CS2LogData";
 }
 
@@ -34,9 +37,9 @@ void MigrateLegacyStateIfNeeded(const std::string& stateDir) {
         GetFileAttributesW(Utf8ToWide(newSettings).c_str()) != INVALID_FILE_ATTRIBUTES) {
         return;
     }
-    wchar_t ladW[MAX_PATH] = {};
-    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, ladW))) return;
-    std::string oldDir = WideToUtf8(ladW) + "\\PWAStats";
+    std::string lad = GetLocalAppDataDir();
+    if (lad.empty()) return;
+    std::string oldDir = lad + "\\PWAStats";
     if (GetFileAttributesW(Utf8ToWide(oldDir).c_str()) == INVALID_FILE_ATTRIBUTES) return;
 
     std::error_code ec;
@@ -50,6 +53,25 @@ void MigrateLegacyStateIfNeeded(const std::string& stateDir) {
             CopyFileW(Utf8ToWide(src).c_str(), Utf8ToWide(dst).c_str(), TRUE);
         }
     }
+}
+
+std::vector<std::string> ParseCmdLineArgs(const wchar_t* cmd) {
+    std::vector<std::string> out;
+    if (!cmd) return out;
+    const wchar_t* p = cmd;
+    while (*p) {
+        while (*p == L' ' || *p == L'\t') p++;
+        if (!*p) break;
+        std::wstring arg;
+        bool inQ = false;
+        while (*p) {
+            if (*p == L'"') { inQ = !inQ; p++; continue; }
+            if (!inQ && (*p == L' ' || *p == L'\t')) break;
+            arg.push_back(*p++);
+        }
+        out.push_back(WideToUtf8(arg));
+    }
+    return out;
 }
 
 double MeasurePrivateWsMb() {
@@ -214,28 +236,26 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-    int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    auto args = ParseCmdLineArgs(GetCommandLineW());
     std::string mode, argPath, themeOverride;
-    for (int i = 1; i < argc; i++) {
-        std::string a = WideToUtf8(argv[i]);
-        if (a == "--theme" && i + 1 < argc) themeOverride = WideToUtf8(argv[++i]);
+    for (size_t i = 1; i < args.size(); i++) {
+        const std::string& a = args[i];
+        if (a == "--theme" && i + 1 < args.size()) themeOverride = args[++i];
         else if (a == "--force-yahei") D2DEngine::SetForceYaHei(true);
         else if (a == "--self-test" || a == "--bench-stress") {
             mode = a.substr(2);
-            if (i + 1 < argc) {
-                std::string nxt = WideToUtf8(argv[i + 1]);
+            if (i + 1 < args.size()) {
+                const std::string& nxt = args[i + 1];
                 if (nxt.rfind("--", 0) != 0) { argPath = nxt; i++; }
             }
         } else if ((a == "--capture" || a == "--capture-expanded" || a == "--capture-trends" ||
                     a == "--capture-trends-bar" || a == "--capture-matches" ||
                     a == "--capture-guide" || a == "--capture-milestone-dialog" ||
-                    a == "--export-card") && i + 1 < argc) {
+                    a == "--export-card") && i + 1 < args.size()) {
             mode = a.substr(2);
-            argPath = WideToUtf8(argv[++i]);
+            argPath = args[++i];
         }
     }
-    if (argv) LocalFree(argv);
 
     std::string stateDir = GetStateDir();
     std::string statePath = stateDir + "\\state.json";

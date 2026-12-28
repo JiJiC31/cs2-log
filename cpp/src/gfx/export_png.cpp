@@ -4,6 +4,7 @@
 #include "../core/presentation.h"
 #include <algorithm>
 #include <cmath>
+#include <malloc.h>
 
 namespace cs2log {
 
@@ -54,7 +55,10 @@ bool ExportMatchShareCardPng(const MatchRecord& m, const std::string& outPath, b
     float kw = cw / 4.0f;
     int gap = (m.p1_fps > 0 && m.p01_fps_est) ? (int)std::llround(m.p1_fps - *m.p01_fps_est) : 0;
     D2D1_COLOR_F p01Col = (m.p1_fps > 0 && m.p01_fps_est && gap >= 100) ? p.bad
-                        : ((m.p1_fps > 0 && m.p01_fps_est && gap >= 80) ? p.warn : p.text);
+                        : ((m.p1_fps > 0 && m.p01_fps_est && gap >= 80) ? p.warn : p.ok);
+    double maxDrop = std::max(m.dl_drop_pct.value_or(0.0), m.ul_drop_pct.value_or(0.0));
+    D2D1_COLOR_F netCol = !m.ping_p50 ? p.text_muted
+                        : (maxDrop >= 1.0 ? p.bad : (maxDrop >= 0.5 ? p.warn : p.text));
 
     std::string kLbl[4] = { "平均帧", "1% Low", "0.1% Low", "延迟 / 丢包" };
     std::string kVal[4] = {
@@ -67,9 +71,9 @@ bool ExportMatchShareCardPng(const MatchRecord& m, const std::string& outPath, b
         m.frame_avg_ms ? ("帧时间 " + MatchPresentation::FmtNum(*m.frame_avg_ms, 2) + " ms") : (std::to_string(m.total_frames) + " 帧"),
         m.frame_p99_ms ? ("慢帧线 " + MatchPresentation::FmtNum(*m.frame_p99_ms, 2) + " ms") : "-",
         (m.p1_fps > 0 && m.p01_fps_est) ? (gap > 0 ? ("较 1% Low 低 " + std::to_string(gap)) : ("较 1% Low 高 " + std::to_string(std::abs(gap)))) : "-",
-        m.ping_p50 ? ("丢包 " + MatchPresentation::FmtNum(std::max(m.dl_drop_pct.value_or(0.0), m.ul_drop_pct.value_or(0.0)), 2) + "%") : "本地对局"
+        m.ping_p50 ? ("丢包 " + MatchPresentation::FmtNum(maxDrop, 2) + "%") : "本地对局"
     };
-    D2D1_COLOR_F kCol[4] = { p.text, p.text, p01Col, p.text };
+    D2D1_COLOR_F kCol[4] = { p.accent, p.blue, p01Col, netCol };
 
     for (int i = 0; i < 4; i++) {
         float x = pad + i * kw;
@@ -135,7 +139,11 @@ bool ExportMatchShareCardPng(const MatchRecord& m, const std::string& outPath, b
 
     gfx.DrawTextStr("CS2Log v2.0 · 本地日志离线生成", D2D1::RectF(pad, H - 76, W - pad, H - 34), 22, 400, p.text_muted, TextAlign::Right);
     gfx.EndFrameAndBlit(nullptr);
-    return gfx.SaveLastBufferToPng(outPath);
+    bool ok = gfx.SaveLastBufferToPng(outPath);
+    gfx.Shutdown();
+    _heapmin();
+    HeapCompact(GetProcessHeap(), 0);
+    return ok;
 }
 
 } // namespace cs2log

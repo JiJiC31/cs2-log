@@ -175,6 +175,9 @@ private:
     std::vector<HitZone> hits_;
     std::string hoverId_;
     std::string hoverTip_;
+    bool isHandCursor_ = false;
+    bool trackingLeave_ = false;
+    bool matchesLoaded_ = false;
     float mouseX_ = 0.0f, mouseY_ = 0.0f;
     std::optional<OpenDropdown> dropdown_;
     std::string toastMsg_;

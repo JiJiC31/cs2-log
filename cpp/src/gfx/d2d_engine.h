@@ -25,6 +25,7 @@ public:
     // Pure CPU SDF + DirectWrite BitmapRenderTarget lifecycle (zero WARP / zero d2d1 / <10MB)
     bool BeginFrame(int physW, int physH);
     void EndFrameAndBlit(HDC paintDc);
+    void ReleaseSurface();
     bool SaveLastBufferToPng(const std::string& outPath);
 
     IDWriteFactory* DWrite() const { return dw_; }
