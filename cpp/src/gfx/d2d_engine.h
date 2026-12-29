@@ -26,7 +26,22 @@ public:
     bool BeginFrame(int physW, int physH, const RECT* dirtyRc = nullptr);
     void EndFrameAndBlit(HDC paintDc, const RECT* dirtyRc = nullptr);
     void ReleaseSurface();
+    void ClearLayoutCache();
     bool SaveLastBufferToPng(const std::string& outPath);
+
+    // Fast framebuffer snapshot, circular-reveal compositor & 1:1 crisp rounded alpha blit (zero GPU)
+    bool CaptureFramebuffer(std::vector<uint8_t>& outBuf, int& outW, int& outH, int& outStride) const;
+    bool CaptureRect(D2D1_RECT_F dipRect, std::vector<uint8_t>& outBuf, int& outW, int& outH, int& outStride) const;
+    bool CaptureRectPhys(int x0, int y0, int x1, int y1, std::vector<uint8_t>& outBuf, int& outW, int& outH) const;
+    void RestoreRectPhys(int x0, int y0, int w, int h, const std::vector<uint8_t>& buf);
+    void CompositeCircularReveal(const std::vector<uint8_t>& oldBuf, const std::vector<uint8_t>& newBuf,
+                                 int w, int h, int stride, float cxDip, float cyDip, float radiusDip);
+    void CompositeHorizontalPush(const std::vector<uint8_t>& oldBuf, const std::vector<uint8_t>& newBuf,
+                                 int w, int h, int stride, float topDip, float progress, int dir);
+    void ScrollViewportPixels(int topPhys, int botPhys, int leftPhys, int rightPhys, int deltaPhysY);
+    void BlitAlphaRoundedSurface(const std::vector<uint8_t>& srcBuf, int srcW, int srcH, int srcStride,
+                                 D2D1_RECT_F dstClipDip, float dstRadDip,
+                                 float srcOriginXDip, float srcOriginYDip, float alpha);
 
     IDWriteFactory* DWrite() const { return dw_; }
 
@@ -39,7 +54,10 @@ public:
     void FillTopRoundRect(D2D1_RECT_F r, float rad, D2D1_COLOR_F col);
     void DrawLine(float x1, float y1, float x2, float y2, D2D1_COLOR_F col, float w = 1.0f, bool dashed = false);
     void FillCircle(float cx, float cy, float r, D2D1_COLOR_F col);
+    void DrawArc(float cx, float cy, float r, float strokeW, float startRad, float sweepRad, D2D1_COLOR_F col);
+    void DrawCheckmark(float cx, float cy, float size, float strokeW, float progress, D2D1_COLOR_F col);
     void PushClip(D2D1_RECT_F r);
+    void PushClipPhys(int l, int t, int r, int b);
     void PopClip();
 
     // High-clarity DirectWrite Natural Symmetric text
@@ -87,9 +105,24 @@ private:
 
     std::vector<ClipRectI> clipStack_;
     ClipRectI curClip_{ 0, 0, 0, 0 };
+    std::vector<uint8_t> clipSaveBuf_;
+
+    struct CachedLayout {
+        std::string text;
+        float px = 0.0f;
+        int weight = 400;
+        TextAlign hAlign = TextAlign::Left;
+        VAlign vAlign = VAlign::Center;
+        bool wrap = false;
+        bool ellipsis = true;
+        int qW = 0;
+        int qH = 0;
+        IDWriteTextLayout* layout = nullptr;
+    };
 
     std::unordered_map<uint64_t, IDWriteTextFormat*> fmtCache_;
     std::unordered_map<uint64_t, float> widthCache_;
+    std::unordered_map<uint64_t, CachedLayout> layoutCache_;
 };
 
 } // namespace cs2log

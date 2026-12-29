@@ -18,9 +18,12 @@ namespace cs2log {
 namespace {
 constexpr UINT WM_APP_SYNC_DONE = WM_APP + 101;
 constexpr UINT WM_APP_UPDATE_DONE = WM_APP + 102;
+constexpr UINT WM_APP_ANIM_TICK = WM_APP + 103;
+constexpr UINT WM_APP_DIAG_DONE = WM_APP + 104;
 constexpr UINT_PTR TIMER_TOAST = 1001;
 constexpr UINT_PTR TIMER_INIT_SYNC = 1002;
-constexpr float kTopBarH = 54.0f;
+constexpr UINT_PTR TIMER_ANIM = 1003;
+constexpr UINT_PTR TIMER_BTN_CONFIRM = 1004;
 
 bool PtInRectF(D2D1_RECT_F r, float x, float y) {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
@@ -35,15 +38,35 @@ std::string TodayNowLocalStr() {
     return std::string(buf);
 }
 
+int GetDpiMetric(HWND hwnd, int index) {
+    using FnMetricsDpi = int (WINAPI*)(int, UINT);
+    using FnGetDpiWin = UINT (WINAPI*)(HWND);
+    static FnMetricsDpi pMetricsDpi = reinterpret_cast<FnMetricsDpi>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetSystemMetricsForDpi"));
+    static FnGetDpiWin pGetDpiWin = reinterpret_cast<FnGetDpiWin>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+    if (pMetricsDpi && pGetDpiWin && hwnd) {
+        UINT dpi = pGetDpiWin(hwnd);
+        if (dpi >= 72 && dpi <= 480) return pMetricsDpi(index, dpi);
+    }
+    return GetSystemMetrics(index);
+}
+
 } // namespace
 
 AppWindow::AppWindow(AppCore& core, bool enableAsyncSync)
     : core_(core), enableAsyncSync_(enableAsyncSync) {
+    QueryPerformanceFrequency(&qpcFreq_);
+    systemAnimEnabled_ = QuerySystemAnimationsEnabled();
     std::string savedChart = core_.store.GetSetting("trend_chart_mode", "bar");
     trendChart_.is_bar_mode = (savedChart != "line");
 }
 
 AppWindow::~AppWindow() {
+    ShutdownVsyncThread();
+    ReleaseThemeRippleBuffers();
+    ReleaseTabPushBuffers();
+    ReleaseModalSnapshot();
     if (aliveFlag_) aliveFlag_->store(false);
     DestroyModalEditControls();
     if (hEditFont_) { DeleteObject(hEditFont_); hEditFont_ = nullptr; }
@@ -87,15 +110,24 @@ bool AppWindow::Create(HINSTANCE hInst, bool showWindow, bool isLight) {
         x, y, w, h, nullptr, nullptr, hInst, this);
     if (!hwnd_) return false;
 
+    // Unified Win11 custom titlebar: extend 1px DWM shadow margin + native rounded corners
+    MARGINS dwmMargins{ 0, 0, 0, 1 };
+    DwmExtendFrameIntoClientArea(hwnd_, &dwmMargins);
+    DWORD cornerPref = 2; // DWMWCP_ROUND on Win11 (harmlessly ignored on Win10)
+    DwmSetWindowAttribute(hwnd_, 33, &cornerPref, sizeof(cornerPref));
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
     if (!gfx_.Init(hwnd_)) return false;
     ApplyTitleBarTheme();
     ReloadAllData();
 
     if (showWindow) {
+        animEnabled_ = true;
         ShowWindow(hwnd_, SW_SHOW);
         UpdateWindow(hwnd_);
     } else {
-        // Headless capture still needs valid client rect
+        // Headless capture/test mode disables animations for deterministic frames
+        animEnabled_ = false;
         RECT cr{};
         GetClientRect(hwnd_, &cr);
         winW_ = (cr.right - cr.left) / gfx_.DpiScale();
@@ -156,25 +188,589 @@ void AppWindow::InvalidateDipRect(D2D1_RECT_F r) {
     InvalidateRect(hwnd_, &rc, FALSE);
 }
 
+void AppWindow::EnsureVsyncThread() {
+    if (animThread_.joinable() || !hwnd_ || !animEnabled_) return;
+    animWakeEvt_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!animWakeEvt_) return;
+    animThreadStop_.store(false);
+    HWND targetHwnd = hwnd_;
+    animThread_ = std::thread([this, targetHwnd]() {
+        while (!animThreadStop_.load()) {
+            if (!animRunning_.load()) {
+                WaitForSingleObject(animWakeEvt_, INFINITE);
+                continue;
+            }
+            if (FAILED(DwmFlush())) {
+                Sleep(8);
+            }
+            if (animThreadStop_.load() || !animRunning_.load()) continue;
+            ULONGLONG nowMs = GetTickCount64();
+            if (animTickPending_.load() && nowMs - animTickPostedMs_.load() > 45) {
+                animTickPending_.store(false);
+            }
+            if (!animTickPending_.exchange(true)) {
+                animTickPostedMs_.store(nowMs);
+                PostMessageW(targetHwnd, WM_APP_ANIM_TICK, 0, 0);
+            }
+        }
+    });
+}
+
+void AppWindow::ShutdownVsyncThread() {
+    animRunning_.store(false);
+    animThreadStop_.store(true);
+    if (animWakeEvt_) SetEvent(animWakeEvt_);
+    if (animThread_.joinable()) animThread_.join();
+    if (animWakeEvt_) {
+        CloseHandle(animWakeEvt_);
+        animWakeEvt_ = nullptr;
+    }
+    animTimerActive_ = false;
+    animTickPending_.store(false);
+}
+
+void AppWindow::StartAnimTimer() {
+    if (!hwnd_ || !AnimationsEnabled()) return;
+    if (animTimerActive_) return;
+    QueryPerformanceCounter(&lastAnimQpc_);
+    animTimerActive_ = true;
+    EnsureVsyncThread();
+    if (animThread_.joinable() && animWakeEvt_) {
+        animRunning_.store(true);
+        SetEvent(animWakeEvt_);
+    } else {
+        SetTimer(hwnd_, TIMER_ANIM, 15, nullptr);
+    }
+}
+
+void AppWindow::StopAnimTimer() {
+    animRunning_.store(false);
+    if (hwnd_ && animTimerActive_ && !animThread_.joinable()) {
+        KillTimer(hwnd_, TIMER_ANIM);
+    }
+    animTimerActive_ = false;
+}
+
+void AppWindow::ReleaseThemeRippleBuffers() {
+    bool had = !themeOldBuf_.empty() || !themeNewBuf_.empty();
+    std::vector<uint8_t>().swap(themeOldBuf_);
+    std::vector<uint8_t>().swap(themeNewBuf_);
+    themeSnapW_ = themeSnapH_ = themeSnapStride_ = 0;
+    if (had) { _heapmin(); HeapCompact(GetProcessHeap(), 0); }
+}
+
+void AppWindow::ReleaseTabPushBuffers() {
+    bool had = !tabOldBuf_.empty() || !tabNewBuf_.empty();
+    std::vector<uint8_t>().swap(tabOldBuf_);
+    std::vector<uint8_t>().swap(tabNewBuf_);
+    tabSnapW_ = tabSnapH_ = tabSnapStride_ = 0;
+    if (had) { _heapmin(); HeapCompact(GetProcessHeap(), 0); }
+}
+
+void AppWindow::ReleaseModalSnapshot() {
+    bool had = !modalSnapBuf_.empty();
+    std::vector<uint8_t>().swap(modalSnapBuf_);
+    modalSnapW_ = modalSnapH_ = modalSnapStride_ = 0;
+    if (had) { _heapmin(); HeapCompact(GetProcessHeap(), 0); }
+}
+
+void AppWindow::ReleaseFabBgBuffer() {
+    fabBgValid_ = false;
+    fabBgX_ = fabBgY_ = fabBgW_ = fabBgH_ = 0;
+    if (!fabBgBuf_.empty()) {
+        std::vector<uint8_t>().swap(fabBgBuf_);
+    }
+}
+
+float AppWindow::MatchesStickyHeaderH() const {
+    if (activeTab_ == "matches" && !allMatches_.empty() && scrollY_ > kMatchesStickyTriggerY) {
+        return kMatchesStickyHdrH;
+    }
+    return 0.0f;
+}
+
+D2D1_RECT_F AppWindow::ComputeBackToTopCapRect(float W, float H) const {
+    return D2D1::RectF(W - 56.0f, H - 56.0f, W - 14.0f, H - 4.0f);
+}
+
+void AppWindow::UpdateBackToTopVisibility() {
+    // 60px hysteresis band (show > 260, hide <= 200) prevents edge flicker
+    bool want = backToTopTarget_ ? (scrollY_ > 200.0f) : (scrollY_ > 260.0f);
+    if (contentHeight_ <= (winH_ - kTopBarH) + 120.0f) want = false;
+    if (want != backToTopTarget_) {
+        backToTopTarget_ = want;
+        if (!backToTopAnim_.initialized) backToTopAnim_.Snap(want ? 0.0f : 1.0f);
+        backToTopAnim_.SetTarget(want ? 1.0f : 0.0f, AnimationsEnabled(), 0.004f);
+        if (backToTopAnim_.active) StartAnimTimer();
+    }
+}
+
+void AppWindow::CaptureModalSnapshot() {
+    ReleaseModalSnapshot();
+    if (!hwnd_ || modal_ == ModalType::None) return;
+    RECT cr{};
+    GetClientRect(hwnd_, &cr);
+    int pw = std::max<int>(1, cr.right - cr.left);
+    int ph = std::max<int>(1, cr.bottom - cr.top);
+    winW_ = pw / gfx_.DpiScale();
+    winH_ = ph / gfx_.DpiScale();
+    modalTargetRect_ = ComputeModalTargetRect(modal_, winW_, winH_);
+    if (!gfx_.BeginFrame(pw, ph, nullptr)) return;
+    Palette pal = Palette::Get(isLight_);
+    gfx_.FillRect(modalTargetRect_, pal.surface);
+    RenderModalCardContent(gfx_, pal, modalTargetRect_, true);
+    gfx_.CaptureRect(modalTargetRect_, modalSnapBuf_, modalSnapW_, modalSnapH_, modalSnapStride_);
+}
+
+void AppWindow::FinishModalClose() {
+    modal_ = ModalType::None;
+    modalClosing_ = false;
+    modalAnim_.Snap(0.0f);
+    ReleaseModalSnapshot();
+    modalError_.clear();
+    dropdown_.reset();
+    DestroyModalEditControls();
+}
+
+void AppWindow::TriggerChartEnterAnim() {
+    if (!AnimationsEnabled()) {
+        chartEnterElapsed_ = -1.0f;
+        trendChart_.SetEnterElapsed(-1.0f);
+        return;
+    }
+    chartEnterElapsed_ = 0.0f;
+    trendChart_.SetEnterElapsed(0.0f, 0.74f);
+    StartAnimTimer();
+}
+
+void AppWindow::SetModalEditVisibility(bool visible) {
+    int cmd = visible ? SW_SHOW : SW_HIDE;
+    if (hEditPath_) ShowWindow(hEditPath_, cmd);
+    if (hEditMsTitle_) ShowWindow(hEditMsTitle_, cmd);
+    if (hEditMsTime_) ShowWindow(hEditMsTime_, (visible && !msUseNow_) ? SW_SHOW : SW_HIDE);
+    if (hEditMsNote_) ShowWindow(hEditMsNote_, cmd);
+}
+
+void AppWindow::StartThemeRipple(bool light, bool persist, float originX, float originY) {
+    if (isLight_ == light) return;
+    if (!AnimationsEnabled() || !hwnd_ || !IsWindowVisible(hwnd_)) {
+        SetTheme(light, persist);
+        return;
+    }
+    // 1. Dismiss hover tooltip and cancel any in-flight ripple/tab push before capturing clean old frame
+    bool hadTooltip = !hoverTip_.empty();
+    hoverTip_.clear();
+    scrollCacheValid_ = false;
+    if (tabPushAnim_.active) {
+        tabPushAnim_.Snap(1.0f);
+        ReleaseTabPushBuffers();
+    }
+    themeRippleAnim_.Snap(0.0f);
+    ReleaseThemeRippleBuffers();
+    if (hadTooltip) {
+        RenderFrame(nullptr);
+    }
+    int w1 = 0, h1 = 0, s1 = 0;
+    if (!gfx_.CaptureFramebuffer(themeOldBuf_, w1, h1, s1)) {
+        SetTheme(light, persist);
+        return;
+    }
+
+    // 2. Flip theme & render new theme ONCE into offscreen buffer (~3ms)
+    isLight_ = light;
+    if (persist) core_.store.SetSetting("theme", light ? "light" : "dark");
+    RenderFrame(nullptr);
+    int w2 = 0, h2 = 0, s2 = 0;
+    if (!gfx_.CaptureFramebuffer(themeNewBuf_, w2, h2, s2) || w1 != w2 || h1 != h2 || s1 != s2) {
+        ReleaseThemeRippleBuffers();
+        ApplyTitleBarTheme();
+        Invalidate();
+        return;
+    }
+
+    themeSnapW_ = w1; themeSnapH_ = h1; themeSnapStride_ = s1;
+    themeRippleX_ = originX;
+    themeRippleY_ = originY;
+    float dx = std::max(originX, winW_ - originX);
+    float dy = std::max(originY, winH_ - originY);
+    themeRippleMaxR_ = std::sqrt(dx * dx + dy * dy) + 16.0f;
+    // Balanced 440ms S-curve (View Transitions / Telegram sweet spot)
+    themeRippleAnim_.Start(0.0f, 1.0f, 0.44f, EaseKind::SmoothInOut, true);
+    StartAnimTimer();
+    Invalidate();
+}
+
+void AppWindow::SnapAllAnimations() {
+    StopAnimTimer();
+    if (themeRippleAnim_.active) {
+        themeRippleAnim_.Snap(1.0f);
+        ReleaseThemeRippleBuffers();
+        ApplyTitleBarTheme();
+    }
+    if (tabPushAnim_.active) {
+        tabPushAnim_.Snap(1.0f);
+        ReleaseTabPushBuffers();
+    }
+    btnFb_.SnapAll();
+    scrollCacheValid_ = false;
+    if (tabIndX_.initialized) { tabIndX_.Snap(tabIndX_.target); tabIndW_.Snap(tabIndW_.target); }
+    for (auto& kv : segAnims_) {
+        if (kv.second.x.initialized) { kv.second.x.Snap(kv.second.x.target); kv.second.w.Snap(kv.second.w.target); }
+    }
+    if (scrollAnim_.initialized) {
+        scrollAnim_.Snap(scrollAnim_.target);
+        scrollY_ = scrollAnim_.value;
+    }
+    bool wantTop = (scrollY_ > 260.0f) && (contentHeight_ > (winH_ - kTopBarH) + 120.0f);
+    backToTopTarget_ = wantTop;
+    backToTopAnim_.Snap(wantTop ? 1.0f : 0.0f);
+    ReleaseFabBgBuffer();
+    if (ddScrollAnim_.initialized && dropdown_) {
+        ddScrollAnim_.Snap(ddScrollAnim_.target);
+        dropdown_->scroll_y = ddScrollAnim_.value;
+    }
+    if (ddOpenAnim_.active) ddOpenAnim_.Snap(ddOpenAnim_.target);
+    if (hoverAnim_.active) hoverAnim_.Snap(1.0f);
+    if (toastAnim_.active) {
+        toastAnim_.Snap(toastAnim_.to);
+        if (toastExiting_) { toastMsg_.clear(); toastExiting_ = false; toastRect_ = {}; }
+    }
+    proAnim_.Snap(proExpanded_ ? 1.0f : 0.0f);
+    proElapsed_ = -1.0f;
+    chartEnterElapsed_ = -1.0f;
+    trendChart_.SetEnterElapsed(-1.0f);
+    if (modalClosing_) {
+        FinishModalClose();
+    } else if (modalAnim_.active) {
+        modalAnim_.Snap(1.0f);
+        ReleaseModalSnapshot();
+        if (modal_ != ModalType::None) SetModalEditVisibility(true);
+    }
+}
+
+float AppWindow::ButtonHoverProgress(const std::string& id) const {
+    if (hoverId_ == id) return hoverAnim_.active ? hoverAnim_.value : 1.0f;
+    if (prevHoverId_ == id && hoverAnim_.active) return 1.0f - hoverAnim_.value;
+    return 0.0f;
+}
+
+void AppWindow::OnAnimTimer() {
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    float dt = (qpcFreq_.QuadPart > 0)
+        ? (float)(now.QuadPart - lastAnimQpc_.QuadPart) / (float)qpcFreq_.QuadPart
+        : 0.006f;
+    lastAnimQpc_ = now;
+    dt = std::clamp(dt, 0.001f, 0.050f);
+
+    bool anyActive = false;
+    bool needFull = false;
+    std::vector<D2D1_RECT_F> dirty;
+    dirty.reserve(8);
+
+    // 0. Circular theme reveal (~0.2ms scanline composite at locked 180Hz)
+    if (themeRippleAnim_.Step(dt)) {
+        needFull = true;
+        if (!themeRippleAnim_.active) {
+            ReleaseThemeRippleBuffers();
+            ApplyTitleBarTheme();
+        }
+    }
+    if (themeRippleAnim_.active) anyActive = true;
+
+    // 0b. Directional horizontal tab push ("推箱子" 180Hz scanline composite, ~0.18ms/frame)
+    if (tabPushAnim_.Step(dt, 17.5f, 0.90f, 0.002f)) {
+        needFull = true;
+        if (!tabPushAnim_.active) {
+            ReleaseTabPushBuffers();
+            if (activeTab_ == "trends") {
+                TriggerChartEnterAnim();
+            }
+        }
+    }
+    if (tabPushAnim_.active) anyActive = true;
+
+    // 1. Top nav tab indicator glide (underdamped spatial spring: ~320ms, 1.5% soft cushion)
+    bool tabMx = tabIndX_.Step(dt, 17.5f, 0.80f, 0.15f);
+    bool tabMw = tabIndW_.Step(dt, 17.5f, 0.80f, 0.15f);
+    if (tabMx || tabMw) dirty.push_back(tabBarDirtyRect_);
+    if (tabIndX_.active || tabIndW_.active) anyActive = true;
+
+    // 2. Segmented control active pill glide (underdamped spatial spring: ~310ms)
+    for (auto& kv : segAnims_) {
+        auto& sa = kv.second;
+        bool sx = sa.x.Step(dt, 18.0f, 0.80f, 0.15f);
+        bool sw = sa.w.Step(dt, 18.0f, 0.80f, 0.15f);
+        if (sx || sw) dirty.push_back(sa.bounds);
+        if (sa.x.active || sa.w.active) anyActive = true;
+    }
+
+    // 3. Locked-180Hz zero-jitter inertial wheel scroll (crisp omega=20 stops cleanly with zero slow 1px tail ticks!)
+    if (scrollAnim_.Step(dt, 20.0f, 1.0f, 0.65f)) {
+        if (std::fabs(scrollAnim_.value - scrollAnim_.target) < 0.65f && std::fabs(scrollAnim_.vel) < 45.0f) {
+            scrollAnim_.Snap(scrollAnim_.target);
+        }
+        float s = gfx_.DpiScale();
+        float snapped = std::round(scrollAnim_.value * s) / s;
+        if (!scrollAnim_.active) snapped = std::round(scrollAnim_.target * s) / s;
+        if (std::fabs(snapped - scrollY_) >= (0.5f / s)) {
+            scrollY_ = snapped;
+            UpdateBackToTopVisibility();
+            needFull = true;
+        }
+    }
+    if (scrollAnim_.active) anyActive = true;
+
+    // 3b. Floating Back-to-Top button spring (dirty rect when stationary, 180Hz fast-path during scroll)
+    if (backToTopAnim_.Step(dt, 17.5f, 0.86f, 0.004f)) {
+        if (!needFull) {
+            D2D1_RECT_F dr = (backToTopDirtyRect_.right > backToTopDirtyRect_.left)
+                ? backToTopDirtyRect_
+                : ComputeBackToTopCapRect(winW_, winH_);
+            dirty.push_back(dr);
+        }
+        if (!backToTopAnim_.active && backToTopAnim_.value <= 0.005f) {
+            ReleaseFabBgBuffer();
+        }
+    }
+    if (backToTopAnim_.active) anyActive = true;
+
+    if (dropdown_ && ddScrollAnim_.Step(dt, 16.0f, 1.0f, 0.25f)) {
+        dropdown_->scroll_y = ddScrollAnim_.value;
+        dirty.push_back(dropdownPopupRect_);
+    }
+    if (dropdown_ && ddScrollAnim_.active) anyActive = true;
+
+    // 4. Dropdown menu spring unfold + chevron flip (~300ms)
+    if (ddOpenAnim_.Step(dt, 18.5f, 0.80f, 0.004f)) {
+        if (dropdown_) {
+            dirty.push_back(dropdown_->anchor);
+            dirty.push_back(dropdownPopupRect_);
+        }
+    }
+    if (ddOpenAnim_.active) anyActive = true;
+
+    // 5. Button hover tint transition (dirty rect: old + new button only)
+    if (hoverAnim_.Step(dt)) {
+        dirty.push_back(prevHoverRect_);
+        dirty.push_back(hoverRect_);
+    }
+    if (hoverAnim_.active) anyActive = true;
+
+    // 6. Toast slide-up / fade-out
+    if (toastAnim_.Step(dt)) {
+        D2D1_RECT_F tr = toastRect_;
+        tr.top -= 14.0f;
+        tr.bottom += 14.0f;
+        dirty.push_back(tr);
+        if (!toastAnim_.active && toastExiting_) {
+            toastMsg_.clear();
+            toastExiting_ = false;
+            toastRect_ = {};
+        }
+    }
+    if (toastAnim_.active) anyActive = true;
+
+    // 7. Pro details organic spring unfold (~430ms) / crisp tuck (~280ms)
+    if (proAnim_.Step(dt, proExpanded_ ? 12.5f : 16.5f, proExpanded_ ? 0.86f : 0.96f, 0.003f)) {
+        needFull = true;
+    }
+    if (proElapsed_ >= 0.0f) {
+        proElapsed_ += dt;
+        needFull = true;
+        if (proElapsed_ >= 0.62f) proElapsed_ = -1.0f;
+    }
+    if (proAnim_.active || proElapsed_ >= 0.0f) anyActive = true;
+
+    // 8. Trend chart staggered X-axis spring bar wave (~740ms; waits cleanly for tab push to land first)
+    if (chartEnterElapsed_ >= 0.0f && !tabPushAnim_.active) {
+        chartEnterElapsed_ += dt;
+        if (chartEnterElapsed_ >= 0.74f) {
+            chartEnterElapsed_ = -1.0f;
+        }
+        trendChart_.SetEnterElapsed(chartEnterElapsed_, 0.74f);
+        if (activeTab_ == "trends" && trendChart_.LastBounds().right > trendChart_.LastBounds().left) {
+            dirty.push_back(trendChart_.LastBounds());
+        } else {
+            needFull = true;
+        }
+        if (chartEnterElapsed_ >= 0.0f) anyActive = true;
+    }
+
+    // 9. Unified bidirectional Spring1D for button-origin bubble open & close (identical speed across 目录 & 关于)
+    if (modalAnim_.active) {
+        float omega = modalClosing_ ? 20.0f : 18.5f;
+        float zeta  = modalClosing_ ? 0.94f : 0.90f;
+        if (modalAnim_.Step(dt, omega, zeta, 0.0025f)) {
+            needFull = true;
+            if (!modalAnim_.active) {
+                if (modalClosing_) {
+                    FinishModalClose();
+                } else if (modal_ != ModalType::None) {
+                    ReleaseModalSnapshot();
+                    SetModalEditVisibility(true);
+                    if (modal_ == ModalType::MatchNote && hEditMsNote_) {
+                        SetFocus(hEditMsNote_);
+                        SendMessageW(hEditMsNote_, EM_SETSEL, 0, -1);
+                    }
+                }
+            }
+        }
+    }
+    if (modalAnim_.active) anyActive = true;
+
+    // 10. Refresh & Update-check 180Hz rotating arc spinners (dirty rect: button only)
+    if (refreshSpinActive_) {
+        refreshSpinAngle_ += dt * 7.8f;
+        if (refreshSpinAngle_ > 628.0f) refreshSpinAngle_ -= 628.0f;
+        dirty.push_back(refreshBtnRect_);
+        if (!isSyncing_.load() && GetTickCount64() >= refreshMinSpinUntilMs_) {
+            refreshSpinActive_ = false;
+            TriggerButtonConfirm("btn_refresh", "已同步", refreshBtnRect_);
+        } else {
+            anyActive = true;
+        }
+    }
+    if (updateSpinActive_) {
+        updateSpinAngle_ += dt * 6.2f; // Calm, dignified 180Hz sweep (~1s/rev)
+        if (updateSpinAngle_ > 628.0f) updateSpinAngle_ -= 628.0f;
+        bool doneNet = !isCheckingUpdate_.load();
+        if (doneNet && GetTickCount64() >= updateMinSpinUntilMs_) {
+            updateSpinActive_ = false;
+            if (modal_ == ModalType::AboutUpdate) {
+                updateRevealAnim_.Start(0.0f, 1.0f, 0.28f, EaseKind::OutExpo, AnimationsEnabled());
+                std::optional<UpdateCheckResult> resCopy;
+                {
+                    std::lock_guard<std::mutex> lk(updateMtx_);
+                    resCopy = updateResult_;
+                }
+                if (resCopy && resCopy->ok && !resCopy->has_update) {
+                    TriggerButtonConfirm("ab_check", "已是最新", updateCheckBtnRect_);
+                }
+                if (resCopy && resCopy->ok && resCopy->has_update) {
+                    needFull = true; // Promote download button styling in the same modal
+                } else {
+                    dirty.push_back(updateCardRect_);
+                }
+                if (updateRevealAnim_.active) anyActive = true;
+            } else {
+                updateRevealAnim_.Snap(1.0f);
+            }
+        } else if (modal_ == ModalType::AboutUpdate) {
+            dirty.push_back(updateCardRect_);
+            anyActive = true;
+        }
+    }
+    if (updateRevealAnim_.Step(dt)) {
+        if (modal_ == ModalType::AboutUpdate) {
+            dirty.push_back(updateCardRect_);
+            anyActive = true;
+        } else {
+            updateRevealAnim_.Snap(1.0f);
+        }
+    }
+
+    // 11. Universal button press-rebound spring, inline ✓ confirmation & checkbox strokes
+    if (btnFb_.Step(dt, dirty)) {
+        anyActive = true;
+    }
+
+    if (!anyActive) {
+        StopAnimTimer();
+    }
+    // Paint synchronously right after DwmFlush() so frames hit every 180Hz VSync cleanly without queue jitter!
+    if (needFull) {
+        Invalidate();
+        if (hwnd_) UpdateWindow(hwnd_);
+    } else if (!dirty.empty()) {
+        for (const auto& r : dirty) InvalidateDipRect(r);
+        if (hwnd_) UpdateWindow(hwnd_);
+    }
+}
+
+static int TabOrderIndex(const std::string& t) {
+    if (t == "report") return 0;
+    if (t == "trends") return 1;
+    return 2;
+}
+
 void AppWindow::SwitchTab(const std::string& tab) {
+    bool changed = (activeTab_ != tab);
+    int oldIdx = TabOrderIndex(activeTab_);
+    int newIdx = TabOrderIndex(tab);
+    bool doPush = changed && AnimationsEnabled() && hwnd_ && IsWindowVisible(hwnd_) &&
+                  !themeRippleAnim_.active && modal_ == ModalType::None;
+
+    std::vector<uint8_t> prevBuf;
+    int pw1 = 0, ph1 = 0, ps1 = 0;
+    if (doPush) {
+        hoverTip_.clear();
+        D2D1_RECT_F viewRc = D2D1::RectF(0.0f, kTopBarH, winW_, winH_);
+        if (!gfx_.CaptureRect(viewRc, prevBuf, pw1, ph1, ps1)) {
+            doPush = false;
+        }
+    }
+
+    tabPushAnim_.Snap(1.0f);
+    ReleaseTabPushBuffers();
+    scrollCacheValid_ = false;
+    ReleaseFabBgBuffer();
     activeTab_ = tab;
     scrollY_ = 0.0f;
+    scrollAnim_.Snap(0.0f);
+    backToTopTarget_ = false;
+    backToTopAnim_.Snap(0.0f);
     dropdown_.reset();
+    ddOpenAnim_.Snap(0.0f);
     if (tab == "trends") {
         if (!trendsLoaded_) LoadTrendsData();
+        if (changed) {
+            if (doPush) {
+                // Hold chart bars neatly at X-axis during slide; launch wave the instant push settles!
+                chartEnterElapsed_ = 0.0f;
+                trendChart_.SetEnterElapsed(0.0f, 0.74f);
+            } else {
+                TriggerChartEnterAnim();
+            }
+        }
     } else if (trendsLoaded_) {
         trendMatches_.clear(); trendMatches_.shrink_to_fit();
         serverStats_.clear(); serverStats_.shrink_to_fit();
         milestones_.clear(); milestones_.shrink_to_fit();
         trendChart_.SetData({}, {});
         trendsLoaded_ = false;
+        gfx_.ClearLayoutCache();
     }
     if (tab == "matches") {
         if (!matchesLoaded_) LoadMatchesData();
     } else if (matchesLoaded_) {
         allMatches_.clear();
         allMatches_.shrink_to_fit();
+        matchOrder_.clear();
+        matchOrder_.shrink_to_fit();
+        matchRowCache_.clear();
+        matchRowCache_.shrink_to_fit();
         matchesLoaded_ = false;
+        // Release stale 250-row DirectWrite layouts when leaving the heavy Matches table
+        gfx_.ClearLayoutCache();
+    }
+
+    if (doPush) {
+        RenderFrame(nullptr);
+        D2D1_RECT_F viewRc = D2D1::RectF(0.0f, kTopBarH, winW_, winH_);
+        int pw2 = 0, ph2 = 0, ps2 = 0;
+        if (gfx_.CaptureRect(viewRc, tabNewBuf_, pw2, ph2, ps2) && pw1 == pw2 && ph1 == ph2 && ps1 == ps2) {
+            tabOldBuf_ = std::move(prevBuf);
+            tabSnapW_ = pw2; tabSnapH_ = ph2; tabSnapStride_ = ps2;
+            tabPushDir_ = (newIdx > oldIdx) ? 1 : -1;
+            tabPushAnim_.StartFrom(0.0f, 1.0f, true);
+        } else {
+            ReleaseTabPushBuffers();
+            if (tab == "trends") TriggerChartEnterAnim();
+        }
+    }
+    if (changed && AnimationsEnabled()) {
+        StartAnimTimer();
     }
     Invalidate();
 }
@@ -187,23 +783,58 @@ void AppWindow::SetTheme(bool light, bool persist) {
 }
 
 void AppWindow::SetProExpanded(bool expanded) {
+    if (proExpanded_ == expanded && !proAnim_.active) return;
     proExpanded_ = expanded;
+    if (!proAnim_.initialized) proAnim_.Snap(expanded ? 0.0f : 1.0f);
+    proAnim_.SetTarget(expanded ? 1.0f : 0.0f, AnimationsEnabled(), 0.003f);
+    proElapsed_ = (expanded && AnimationsEnabled()) ? 0.0f : -1.0f;
+    if (proAnim_.active || proElapsed_ >= 0.0f) StartAnimTimer();
     Invalidate();
 }
 
 void AppWindow::SetTrendChartBar(bool isBar, bool persist) {
     trendChart_.SetBarMode(isBar);
     if (persist) core_.store.SetSetting("trend_chart_mode", isBar ? "bar" : "line");
+    if (activeTab_ == "trends") TriggerChartEnterAnim();
     Invalidate();
 }
 
 void AppWindow::ScrollTo(float y) {
     float maxScroll = std::max(0.0f, contentHeight_ - (winH_ - kTopBarH));
     scrollY_ = std::clamp(y, 0.0f, maxScroll);
+    scrollAnim_.Snap(scrollY_);
+    bool wantTop = (scrollY_ > 260.0f) && (contentHeight_ > (winH_ - kTopBarH) + 120.0f);
+    backToTopTarget_ = wantTop;
+    backToTopAnim_.Snap(wantTop ? 1.0f : 0.0f);
+    scrollCacheValid_ = false;
+    ReleaseFabBgBuffer();
     Invalidate();
 }
 
+void AppWindow::ScrollToSmooth(float targetY) {
+    float viewH = std::max(1.0f, winH_ - kTopBarH);
+    float maxScroll = std::max(0.0f, contentHeight_ - viewH);
+    float next = std::clamp(targetY, 0.0f, maxScroll);
+    if (!hoverId_.empty() || !prevHoverId_.empty() || !hoverTip_.empty()) {
+        hoverId_.clear(); prevHoverId_.clear(); hoverTip_.clear();
+        hoverAnim_.Snap(1.0f);
+        scrollCacheValid_ = false;
+        ReleaseFabBgBuffer();
+    }
+    if (!scrollAnim_.initialized) scrollAnim_.Snap(scrollY_);
+    scrollAnim_.SetTarget(next, AnimationsEnabled());
+    if (scrollAnim_.active) {
+        StartAnimTimer();
+    } else if (std::fabs(next - scrollY_) > 0.5f) {
+        float s = gfx_.DpiScale();
+        scrollY_ = std::round(next * s) / s;
+        UpdateBackToTopVisibility();
+        Invalidate();
+    }
+}
+
 bool AppWindow::CaptureToPng(const std::string& outPath) {
+    SnapAllAnimations();
     if (!hwnd_) return false;
     RECT cr{};
     GetClientRect(hwnd_, &cr);
@@ -242,6 +873,7 @@ bool AppWindow::AuditLayoutInvariants(std::string& reportOut) {
             active.push_back(&h);
         }
         auto isNestedRowNote = [](const std::string& a, const std::string& b) {
+            if (a == "btn_scroll_top" || b == "btn_scroll_top") return true;
             return (a.rfind("rec_row_", 0) == 0 && b.rfind("rec_note_", 0) == 0) ||
                    (b.rfind("rec_row_", 0) == 0 && a.rfind("rec_note_", 0) == 0) ||
                    (a.rfind("mrow_", 0) == 0 && b.rfind("mnote_", 0) == 0) ||
@@ -294,12 +926,11 @@ bool AppWindow::AuditLayoutInvariants(std::string& reportOut) {
 
     float s = gfx_.DpiScale();
     struct SizeCase { const char* name; int cw; int ch; };
-    SizeCase sizes[2] = { { "Default_1180x780", 1164, 741 }, { "Min_1040x620", 1040, 620 } };
+    SizeCase sizes[2] = { { "Default_1180x780", 1180, 780 }, { "Min_1040x652", 1040, 652 } };
 
     for (const auto& sc : sizes) {
-        RECT rc{ 0, 0, (LONG)std::lround(sc.cw * s), (LONG)std::lround(sc.ch * s) };
-        AdjustWindowRectEx(&rc, (DWORD)GetWindowLongW(hwnd_, GWL_STYLE), FALSE, (DWORD)GetWindowLongW(hwnd_, GWL_EXSTYLE));
-        SetWindowPos(hwnd_, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        // Custom WM_NCCALCSIZE titlebar: window rect == client rect when unmaximized
+        SetWindowPos(hwnd_, nullptr, 0, 0, (int)std::lround(sc.cw * s), (int)std::lround(sc.ch * s), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 
         // 1. Report + Pro Expanded
         CloseModal(); SetProExpanded(true); SwitchTab("report"); ScrollTo(0); renderOne();
@@ -313,10 +944,16 @@ bool AppWindow::AuditLayoutInvariants(std::string& reportOut) {
         checkSameRow(std::string(sc.name) + ":trends_bar", "dd_tr_map", "dd_tr_dur");
         checkSameRow(std::string(sc.name) + ":trends_bar", "dd_tr_days", "btn_add_ms");
 
-        // 3. Matches
+        // 3. Matches (top + scrolled sticky header + floating back-to-top)
         SwitchTab("matches"); ScrollTo(0); renderOne();
         checkRects(std::string(sc.name) + ":matches", false);
         checkSameRow(std::string(sc.name) + ":matches_bar", "dd_m_map", "dd_m_dur");
+        checkSameRow(std::string(sc.name) + ":matches_bar", "dd_m_dur", "dd_m_note");
+        if (contentHeight_ > (winH_ - kTopBarH) + 280.0f) {
+            ScrollTo(360.0f); renderOne();
+            checkRects(std::string(sc.name) + ":matches_sticky", false);
+            ScrollTo(0);
+        }
 
         // 4. All 4 Modals (right-edge alignment + bounds + no overlap)
         OpenDirModal(); renderOne();
@@ -336,7 +973,7 @@ bool AppWindow::AuditLayoutInvariants(std::string& reportOut) {
 
         OpenAboutModal(); renderOne();
         checkRects(std::string(sc.name) + ":modal_about", true);
-        checkRightEdgeAligned(std::string(sc.name) + ":modal_about", "ab_close_x", "ab_done");
+        checkRightEdgeAligned(std::string(sc.name) + ":modal_about", "ab_close_x", "ab_locate");
         CloseModal();
     }
 
@@ -354,13 +991,27 @@ void AppWindow::RunStressStep(int iter) {
 
 void AppWindow::ShowToast(const std::string& msg) {
     D2D1_RECT_F oldRect = toastRect_;
+    oldRect.top -= 12.0f; oldRect.bottom += 12.0f;
     toastMsg_ = msg;
-    toastUntilMs_ = GetTickCount64() + 2600;
+    toastExiting_ = false;
     float tw = gfx_.MeasureTextWidth(toastMsg_, 13.0f, 400) + 32.0f;
     toastRect_ = D2D1::RectF((winW_ - tw) * 0.5f, winH_ - 56.0f, (winW_ + tw) * 0.5f, winH_ - 20.0f);
-    if (hwnd_) SetTimer(hwnd_, TIMER_TOAST, 2700, nullptr);
+    toastAnim_.Start(0.0f, 1.0f, 0.24f, EaseKind::OutExpo, AnimationsEnabled());
+    if (toastAnim_.active) StartAnimTimer();
+    if (hwnd_) SetTimer(hwnd_, TIMER_TOAST, 2400, nullptr);
     InvalidateDipRect(oldRect);
-    InvalidateDipRect(toastRect_);
+    D2D1_RECT_F dirty = toastRect_;
+    dirty.top -= 12.0f; dirty.bottom += 12.0f;
+    InvalidateDipRect(dirty);
+}
+
+void AppWindow::TriggerButtonConfirm(const std::string& id, const std::string& label, D2D1_RECT_F r) {
+    if (!AnimationsEnabled()) return;
+    btnFb_.TriggerConfirm(id, label, r, true);
+    StartAnimTimer();
+    // 220ms stroke draw + ~600ms clear visual confirmation hold + 160ms fade back (~980ms total)
+    if (hwnd_) SetTimer(hwnd_, TIMER_BTN_CONFIRM, 820, nullptr);
+    InvalidateDipRect(r);
 }
 
 void AppWindow::CopyToClipboard(const std::string& utf8) {
@@ -461,7 +1112,15 @@ void AppWindow::SaveShareCardDialog() {
     if (RunOutOfProcessPicker(args, path)) {
         bool ok = ExportMatchShareCardPng(*currentMatch_, path, isLight_, &core_.hardware);
         SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
-        if (ok) ShowToast("已保存战报图");
+        if (ok) {
+            ShowToast("已保存战报图");
+            for (const auto& h : hits_) {
+                if (h.id == "btn_save_card") {
+                    TriggerButtonConfirm("btn_save_card", "已保存", h.rect);
+                    break;
+                }
+            }
+        }
         else ShowToast("保存战报图失败");
     }
 }
@@ -481,16 +1140,33 @@ void AppWindow::StartBackgroundSync(bool force, bool showToastOnDone) {
     if (isSyncing_.exchange(true)) return;
     pendingToastAfterSync_ = showToastOnDone;
     lastAutoSyncTick_ = GetTickCount64();
-    Invalidate();
-    std::thread([this, force]() {
+    if (showToastOnDone && AnimationsEnabled()) {
+        refreshSpinActive_ = true;
+        refreshSpinAngle_ = 0.0f;
+        refreshMinSpinUntilMs_ = GetTickCount64() + 560;
+        StartAnimTimer();
+    }
+    InvalidateDipRect(refreshBtnRect_);
+    auto alive = aliveFlag_;
+    HWND targetHwnd = hwnd_;
+    std::thread([this, force, alive, targetHwnd]() {
         SyncSummary s = core_.Sync(force);
-        asyncSyncResult_ = s;
-        isSyncing_.store(false);
-        if (hwnd_) PostMessageW(hwnd_, WM_APP_SYNC_DONE, 0, 0);
+        LogDiagnostics diag = core_.GetLogDiagnostics();
+        if (alive->load()) {
+            {
+                std::lock_guard<std::mutex> lk(diagMtx_);
+                cachedDiag_ = std::move(diag);
+                hasCachedDiag_ = true;
+            }
+            asyncSyncResult_ = s;
+            isSyncing_.store(false);
+            if (targetHwnd) PostMessageW(targetHwnd, WM_APP_SYNC_DONE, 0, 0);
+        }
     }).detach();
 }
 
 void AppWindow::ReloadAllData(bool preserveSelection) {
+    scrollCacheValid_ = false;
     std::optional<int> keepId;
     if (preserveSelection && currentMatch_ && latestMatchId_ && currentMatch_->id != *latestMatchId_) {
         // User is deliberately viewing a historical match — do not yank them back to latest
@@ -530,13 +1206,19 @@ void AppWindow::ReloadAllData(bool preserveSelection) {
         trendsLoaded_ = false;
     }
     if (activeTab_ == "matches") LoadMatchesData();
-    else { allMatches_.clear(); allMatches_.shrink_to_fit(); matchesLoaded_ = false; }
+    else {
+        allMatches_.clear(); allMatches_.shrink_to_fit();
+        matchOrder_.clear(); matchOrder_.shrink_to_fit();
+        matchRowCache_.clear(); matchRowCache_.shrink_to_fit();
+        matchesLoaded_ = false;
+    }
 }
 
 void AppWindow::LoadReportData(const std::optional<int>& matchId) {
-    recentMatches_ = core_.store.ListMatches(steamId_, "", "", true, std::nullopt, false, 12, 0);
+    scrollCacheValid_ = false;
+    recentMatches_ = core_.store.ListMatches(steamId_, "", "", true, std::nullopt, false, 6, 0);
     if (recentMatches_.empty()) {
-        recentMatches_ = core_.store.ListMatches(steamId_, "", "", false, std::nullopt, false, 12, 0);
+        recentMatches_ = core_.store.ListMatches(steamId_, "", "", false, std::nullopt, false, 6, 0);
     }
     latestMatchId_ = recentMatches_.empty() ? std::nullopt : std::optional<int>(recentMatches_[0].id);
     std::optional<int> target = matchId ? matchId : latestMatchId_;
@@ -658,12 +1340,14 @@ void AppWindow::SyncTrendFilters(const std::string& changedField) {
 }
 
 void AppWindow::LoadTrendsData() {
+    scrollCacheValid_ = false;
     std::optional<int> days = trDays_.empty() ? std::nullopt : std::optional<int>(std::atoi(trDays_.c_str()));
     trendMatches_ = core_.store.GetTrends(steamId_, trMap_, trMode_, true, days, trDuration_);
     milestones_ = core_.store.ListMilestones();
     serverStats_ = core_.store.GetServerStats(steamId_, days);
     trendChart_.SetData(trendMatches_, milestones_);
     trendsLoaded_ = true;
+    if (activeTab_ == "trends") TriggerChartEnterAnim();
     if (!milestones_.empty()) {
         bool exists = false;
         for (const auto& m : milestones_) if (m.id == abMilestoneId_) { exists = true; break; }
@@ -794,13 +1478,102 @@ void AppWindow::SyncMatchFilters(const std::string& changedField) {
 }
 
 void AppWindow::LoadMatchesData() {
-    allMatches_ = core_.store.ListMatches(steamId_, mMap_, mMode_, true, std::nullopt, mAnomalyOnly_, 5000, 0, mDuration_);
+    scrollCacheValid_ = false;
+    ReleaseFabBgBuffer();
+    auto base = core_.store.ListMatches(steamId_, mMap_, mMode_, true, std::nullopt, mAnomalyOnly_, 5000, 0, mDuration_);
+
+    // Build dynamic note filter options in a single O(N) pass (zero extra DB locks)
+    std::unordered_map<std::string, int> noteCounts;
+    int withNoteCount = 0;
+    int noNoteCount = 0;
+    for (const auto& m : base) {
+        std::string en = MatchPresentation::EffectiveNote(m);
+        if (!en.empty()) {
+            withNoteCount++;
+            noteCounts[en]++;
+        } else {
+            noNoteCount++;
+        }
+    }
+    mNoteOpts_.clear();
+    mNoteOpts_.push_back({ "", "全部备注" });
+    if (withNoteCount > 0) {
+        mNoteOpts_.push_back({ "__has__", "仅有备注 (" + std::to_string(withNoteCount) + ")" });
+        if (noNoteCount > 0) {
+            mNoteOpts_.push_back({ "__none__", "无备注 (" + std::to_string(noNoteCount) + ")" });
+        }
+        std::vector<std::pair<std::string, int>> sortedNotes(noteCounts.begin(), noteCounts.end());
+        std::sort(sortedNotes.begin(), sortedNotes.end(), [](const auto& a, const auto& b) {
+            if (a.second != b.second) return a.second > b.second;
+            return a.first < b.first;
+        });
+        for (const auto& kv : sortedNotes) {
+            mNoteOpts_.push_back({ kv.first, kv.first + " (" + std::to_string(kv.second) + ")" });
+        }
+    }
+    // Auto-reset stale note selection if map/mode change removed all matching notes
+    if (!mNote_.empty()) {
+        bool valid = false;
+        for (const auto& opt : mNoteOpts_) {
+            if (opt.value == mNote_) { valid = true; break; }
+        }
+        if (!valid) mNote_.clear();
+    }
+
+    if (mNote_.empty()) {
+        allMatches_ = std::move(base);
+    } else {
+        allMatches_.clear();
+        allMatches_.reserve(base.size());
+        for (auto& m : base) {
+            std::string en = MatchPresentation::EffectiveNote(m);
+            bool keep = false;
+            if (mNote_ == "__has__") keep = !en.empty();
+            else if (mNote_ == "__none__") keep = en.empty();
+            else keep = (en == mNote_);
+            if (keep) allMatches_.push_back(std::move(m));
+        }
+    }
+
+    // Precompute aggregate summary once (O(N) < 0.05ms, zero per-frame arithmetic)
+    matchesSummary_ = {};
+    matchesSummary_.count = (int)allMatches_.size();
+    if (!allMatches_.empty()) {
+        double sumAvg = 0.0, sumP1 = 0.0, sumP01 = 0.0;
+        for (const auto& m : allMatches_) {
+            sumAvg += m.avg_fps;
+            sumP1 += m.p1_fps;
+            if (m.p01_fps_est) {
+                sumP01 += *m.p01_fps_est;
+                matchesSummary_.p01_count++;
+            }
+            if (m.health_status == "warn" || m.health_status == "bad") {
+                matchesSummary_.anomaly_count++;
+            }
+        }
+        double invN = 1.0 / (double)allMatches_.size();
+        matchesSummary_.avg_fps = sumAvg * invN;
+        matchesSummary_.avg_p1 = sumP1 * invN;
+        if (matchesSummary_.p01_count > 0) {
+            matchesSummary_.avg_p01 = sumP01 / (double)matchesSummary_.p01_count;
+        }
+    }
+
+    matchOrder_.resize(allMatches_.size());
+    for (size_t i = 0; i < allMatches_.size(); i++) matchOrder_[i] = i;
+    matchRowCache_.assign(allMatches_.size(), {});
     matchesDisplayLimit_ = 250;
     matchesLoaded_ = true;
     SortMatchesCache();
 }
 
 void AppWindow::SortMatchesCache() {
+    scrollCacheValid_ = false;
+    ReleaseFabBgBuffer();
+    if (matchOrder_.size() != allMatches_.size()) {
+        matchOrder_.resize(allMatches_.size());
+        for (size_t i = 0; i < allMatches_.size(); i++) matchOrder_[i] = i;
+    }
     std::string f = matchSortField_;
     bool desc = matchSortDesc_;
     auto cmpOpt = [desc](const std::optional<double>& a, const std::optional<double>& b) -> int {
@@ -810,7 +1583,10 @@ void AppWindow::SortMatchesCache() {
         int c = (*a < *b) ? -1 : (*a > *b ? 1 : 0);
         return desc ? -c : c;
     };
-    std::sort(allMatches_.begin(), allMatches_.end(), [&](const MatchRecord& a, const MatchRecord& b) {
+    // Sort 8-byte index vector instead of swapping 500-byte MatchRecord structs (preserves matchRowCache_!)
+    std::sort(matchOrder_.begin(), matchOrder_.end(), [&](size_t ia, size_t ib) {
+        const MatchRecord& a = allMatches_[ia];
+        const MatchRecord& b = allMatches_[ib];
         int c = 0;
         if (f == "valid_sec") { c = (a.valid_sec < b.valid_sec) ? -1 : (a.valid_sec > b.valid_sec ? 1 : 0); if (desc) c = -c; }
         else if (f == "avg_fps") { c = (a.avg_fps < b.avg_fps) ? -1 : (a.avg_fps > b.avg_fps ? 1 : 0); if (desc) c = -c; }
@@ -840,15 +1616,60 @@ void AppWindow::RegisterHit(D2D1_RECT_F r, const std::string& id, std::function<
 
 void AppWindow::DrawButton(D2DEngine& gfx, const Palette& p, D2D1_RECT_F r, const std::string& id,
                            const std::string& text, bool primary, std::function<void()> onClick,
-                           const std::string& tip, bool overlay) {
-    bool hov = IsHovered(id);
-    if (primary) {
-        gfx.FillRoundRect(r, 5.0f, hov ? p.pri_hover : p.pri_bg);
-        gfx.DrawTextStr(text, r, 13.0f, 450, p.pri_text, TextAlign::Center, VAlign::Center, false, true);
+                           const std::string& tip, bool overlay, bool active) {
+    float ht = ButtonHoverProgress(id);
+    float pt = btnFb_.PressProgress(id);
+    btnFb_.UpdateConfirmRect(id, r);
+
+    // Universal tactile spring press-scale (~0.975x micro-inset + subtle vertical depress)
+    D2D1_RECT_F drawR = r;
+    if (pt > 0.005f) {
+        float insetX = std::min(1.4f, (r.right - r.left) * 0.012f) * pt;
+        float insetY = 0.55f * pt;
+        drawR.left   += insetX;
+        drawR.right  -= insetX;
+        drawR.top    += insetY + 0.55f * pt;
+        drawR.bottom -= insetY - 0.55f * pt;
+    }
+
+    std::string confLbl;
+    float confCheck = 0.0f, confAlpha = 0.0f;
+    bool hasConfirm = btnFb_.GetConfirm(id, confLbl, confCheck, confAlpha);
+
+    if (hasConfirm) {
+        D2D1_COLOR_F okTint = p.is_light ? Rgba(0xECFDF5) : Rgba(0x102920);
+        D2D1_COLOR_F baseBg = primary ? p.pri_bg : p.surface;
+        D2D1_COLOR_F bg = LerpColor(baseBg, okTint, confAlpha);
+        D2D1_COLOR_F bd = LerpColor(primary ? p.pri_bg : p.border, p.ok, confAlpha);
+        gfx.FillRoundRect(drawR, primary ? 5.0f : 6.0f, bg);
+        gfx.StrokeRoundRect(drawR, primary ? 5.0f : 6.0f, bd);
+        float tw = gfx.MeasureTextWidth(confLbl, 13.0f, 600);
+        float iconW = 13.0f;
+        float totalW = iconW + 4.0f + tw;
+        float gx = (drawR.left + drawR.right - totalW) * 0.5f;
+        float cy = (drawR.top + drawR.bottom) * 0.5f;
+        D2D1_COLOR_F fg = LerpColor(bg, p.ok, confAlpha);
+        gfx.DrawCheckmark(gx + 5.5f, cy, 10.5f, 1.75f, confCheck, fg);
+        gfx.DrawTextStr(confLbl, D2D1::RectF(gx + iconW + 2.0f, drawR.top, gx + totalW + 4.0f, drawR.bottom),
+                        13.0f, 600, fg, TextAlign::Left, VAlign::Center);
+    } else if (primary) {
+        D2D1_COLOR_F bg = LerpColor(p.pri_bg, p.pri_hover, ht);
+        if (pt > 0.01f) bg = LerpColor(bg, p.bg, 0.14f * std::min(1.0f, pt));
+        gfx.FillRoundRect(drawR, 5.0f, bg);
+        gfx.DrawTextStr(text, drawR, 13.0f, 450, p.pri_text, TextAlign::Center, VAlign::Center, false, true);
+    } else if (active) {
+        D2D1_COLOR_F bg = LerpColor(p.combo_sel_bg, p.surface_hover, ht * 0.35f);
+        gfx.FillRoundRect(drawR, 6.0f, bg);
+        gfx.StrokeRoundRect(drawR, 6.0f, p.accent);
+        gfx.DrawTextStr(text, drawR, 13.0f, 600, p.accent, TextAlign::Center, VAlign::Center);
     } else {
-        gfx.FillRoundRect(r, 6.0f, hov ? p.surface_hover : p.surface);
-        gfx.StrokeRoundRect(r, 6.0f, hov ? p.border_strong : p.border);
-        gfx.DrawTextStr(text, r, 13.0f, 400, hov ? p.text : p.text_sec, TextAlign::Center, VAlign::Center);
+        D2D1_COLOR_F bg = LerpColor(p.surface, p.surface_hover, ht);
+        if (pt > 0.01f) bg = LerpColor(bg, p.seg_track, 0.35f * std::min(1.0f, pt));
+        D2D1_COLOR_F bd = LerpColor(p.border, p.border_strong, std::max(ht, std::min(1.0f, pt)));
+        D2D1_COLOR_F fg = LerpColor(p.text_sec, p.text, std::max(ht, std::min(1.0f, pt)));
+        gfx.FillRoundRect(drawR, 6.0f, bg);
+        gfx.StrokeRoundRect(drawR, 6.0f, bd);
+        gfx.DrawTextStr(text, drawR, 13.0f, 400, fg, TextAlign::Center, VAlign::Center);
     }
     RegisterHit(r, id, std::move(onClick), tip, overlay);
 }
@@ -872,16 +1693,49 @@ void AppWindow::DrawSegGroup(D2DEngine& gfx, const Palette& p, float x, float y,
         ws.push_back(w);
         totalW += w;
     }
-    gfx.FillRoundRect(D2D1::RectF(x, y, x + totalW, y + h), 6.0f, p.seg_track);
-    gfx.StrokeRoundRect(D2D1::RectF(x, y, x + totalW, y + h), 6.0f, p.border);
+    D2D1_RECT_F trackR = D2D1::RectF(x, y, x + totalW, y + h);
+    gfx.FillRoundRect(trackR, 6.0f, p.seg_track);
+    gfx.StrokeRoundRect(trackR, 6.0f, p.border);
 
-    float cx = x + 2.0f;
+    // Find active segment target geometry (relative to track left so window resize never lags)
+    float targetRelX = 2.0f, targetW = ws.empty() ? 0.0f : ws[0];
+    bool foundActive = false;
+    float cx = 2.0f;
+    for (size_t i = 0; i < opts.size(); i++) {
+        if (opts[i].value == activeVal) {
+            targetRelX = cx;
+            targetW = ws[i];
+            foundActive = true;
+            break;
+        }
+        cx += ws[i];
+    }
+
+    // Critically-damped sliding active pill
+    if (foundActive && targetW > 0.0f) {
+        auto& sa = segAnims_[idPrefix];
+        sa.bounds = trackR;
+        bool valChanged = (!sa.last_val.empty() && sa.last_val != activeVal);
+        sa.last_val = activeVal;
+        if (!sa.x.initialized || (!valChanged && !sa.x.active)) {
+            sa.x.Snap(targetRelX);
+            sa.w.Snap(targetW);
+        } else if (valChanged) {
+            sa.x.SetTarget(targetRelX, AnimationsEnabled());
+            sa.w.SetTarget(targetW, AnimationsEnabled());
+            if (sa.x.active || sa.w.active) StartAnimTimer();
+        }
+        D2D1_RECT_F pillR = D2D1::RectF(x + sa.x.value, y + 2.0f, x + sa.x.value + sa.w.value, y + h - 2.0f);
+        gfx.FillRoundRect(pillR, 4.0f, p.seg_active);
+    }
+
+    cx = x + 2.0f;
     for (size_t i = 0; i < opts.size(); i++) {
         D2D1_RECT_F br = D2D1::RectF(cx, y + 2.0f, cx + ws[i], y + h - 2.0f);
         bool act = (opts[i].value == activeVal);
         std::string id = idPrefix + "_" + std::to_string(i);
-        if (act) gfx.FillRoundRect(br, 4.0f, p.seg_active);
-        gfx.DrawTextStr(opts[i].label, br, 12.5f, act ? 700 : 400, act ? p.text : (IsHovered(id) ? p.text : p.text_sec), TextAlign::Center, VAlign::Center);
+        D2D1_COLOR_F fg = act ? p.text : LerpColor(p.text_sec, p.text, ButtonHoverProgress(id));
+        gfx.DrawTextStr(opts[i].label, br, 12.5f, act ? 700 : 400, fg, TextAlign::Center, VAlign::Center);
         std::string val = opts[i].value;
         std::string tip = (tips && i < tips->size()) ? (*tips)[i] : "";
         RegisterHit(br, id, [onPick, val]() { onPick(val); }, tip, overlay);
@@ -893,24 +1747,31 @@ void AppWindow::DrawDropdownBtn(D2DEngine& gfx, const Palette& p, D2D1_RECT_F r,
                                 const std::vector<SelectOption>& opts, const std::string& curVal,
                                 std::function<void(const std::string&)> onPick, bool overlay) {
     bool open = dropdown_ && dropdown_->key == key;
-    bool hov = IsHovered("dd_" + key);
-    gfx.FillRoundRect(r, 6.0f, hov ? p.surface_hover : p.surface);
-    gfx.StrokeRoundRect(r, 6.0f, open ? p.accent : (hov ? p.border_strong : p.border));
+    std::string id = "dd_" + key;
+    float ht = ButtonHoverProgress(id);
+    gfx.FillRoundRect(r, 6.0f, LerpColor(p.surface, p.surface_hover, ht));
+    gfx.StrokeRoundRect(r, 6.0f, open ? p.accent : LerpColor(p.border, p.border_strong, ht));
 
     std::string lbl = opts.empty() ? "-" : opts[0].label;
     for (const auto& o : opts) if (o.value == curVal) { lbl = o.label; break; }
     gfx.DrawTextStr(lbl, D2D1::RectF(r.left + 10.0f, r.top, r.right - 24.0f, r.bottom), 13.0f, 400, p.text);
 
-    // Chevron
-    float ax = r.right - 14.0f, ay = (r.top + r.bottom) * 0.5f - 1.5f;
-    gfx.DrawLine(ax - 3.5f, ay, ax, ay + 3.5f, p.text_sec, 1.4f);
-    gfx.DrawLine(ax, ay + 3.5f, ax + 3.5f, ay, p.text_sec, 1.4f);
+    // Smoothly flipping chevron (down when closed -> up when open)
+    float flip = open ? ddOpenAnim_.value : 0.0f;
+    float ax = r.right - 14.0f, ayCenter = (r.top + r.bottom) * 0.5f;
+    float dy = 1.75f * (1.0f - 2.0f * flip); // +1.75 (v) -> -1.75 (^)
+    gfx.DrawLine(ax - 3.5f, ayCenter - dy, ax, ayCenter + dy, open ? p.accent : p.text_sec, 1.4f);
+    gfx.DrawLine(ax, ayCenter + dy, ax + 3.5f, ayCenter - dy, open ? p.accent : p.text_sec, 1.4f);
 
-    RegisterHit(r, "dd_" + key, [this, key, r, opts, curVal, onPick]() {
+    RegisterHit(r, id, [this, key, r, opts, curVal, onPick]() {
         if (dropdown_ && dropdown_->key == key) {
             dropdown_.reset();
+            ddOpenAnim_.Snap(0.0f);
         } else {
             dropdown_ = OpenDropdown{ key, r, opts, curVal, onPick, 0.0f };
+            ddScrollAnim_.Snap(0.0f);
+            ddOpenAnim_.StartFrom(0.0f, 1.0f, AnimationsEnabled());
+            if (ddOpenAnim_.active) StartAnimTimer();
         }
         Invalidate();
     }, "", overlay);
@@ -921,22 +1782,80 @@ void AppWindow::DrawCheckbox(D2DEngine& gfx, const Palette& p, float x, float y,
     float lw = gfx.MeasureTextWidth(label, 13.0f, 400);
     D2D1_RECT_F hit = D2D1::RectF(x, y, x + 24.0f + lw, y + 32.0f);
     D2D1_RECT_F box = D2D1::RectF(x, y + 8.5f, x + 15.0f, y + 23.5f);
-    bool hov = IsHovered(id);
-    if (checked) {
-        gfx.FillRoundRect(box, 3.0f, p.accent);
-        gfx.DrawLine(box.left + 3.2f, box.top + 7.5f, box.left + 6.2f, box.top + 10.6f, p.pri_text, 1.8f);
-        gfx.DrawLine(box.left + 6.2f, box.top + 10.6f, box.left + 11.8f, box.top + 4.5f, p.pri_text, 1.8f);
-    } else {
-        gfx.FillRoundRect(box, 3.0f, p.surface);
-        gfx.StrokeRoundRect(box, 3.0f, hov ? p.accent : p.border_strong);
+    float ht = ButtonHoverProgress(id);
+    float ct = btnFb_.CheckboxProgress(id, checked);
+    D2D1_COLOR_F fillCol = LerpColor(p.surface, p.accent, ct);
+    D2D1_COLOR_F bdCol = LerpColor(LerpColor(p.border_strong, p.accent, ht), p.accent, ct);
+    gfx.FillRoundRect(box, 3.0f, fillCol);
+    if (ct < 0.99f) gfx.StrokeRoundRect(box, 3.0f, bdCol);
+    if (ct > 0.05f) {
+        gfx.DrawCheckmark((box.left + box.right) * 0.5f, (box.top + box.bottom) * 0.5f, 10.5f, 1.8f, ct, p.pri_text);
     }
-    gfx.DrawTextStr(label, D2D1::RectF(x + 22.0f, y, hit.right + 4.0f, y + 32.0f), 13.0f, 400, hov ? p.text : p.text_sec);
-    RegisterHit(hit, id, std::move(onToggle), "", overlay);
+    gfx.DrawTextStr(label, D2D1::RectF(x + 22.0f, y, hit.right + 4.0f, y + 32.0f), 13.0f, 400, LerpColor(p.text_sec, p.text, ht));
+    RegisterHit(hit, id, [this, id, checked, hit, cb = std::move(onToggle)]() {
+        btnFb_.OnCheckboxToggled(id, !checked, hit, AnimationsEnabled());
+        if (btnFb_.HasActive()) StartAnimTimer();
+        if (cb) cb();
+    }, "", overlay);
 }
 
 // ---------------- Frame Rendering ----------------
+void AppWindow::RenderWindowCaptionButtons(D2DEngine& gfx, const Palette& p, float W) {
+    const float btnW = 46.0f;
+    const float btnH = kTitleBarH;
+    const float xClose = W - btnW;
+    const float xMax   = W - btnW * 2.0f;
+    const float xMin   = W - btnW * 3.0f;
+
+    D2D1_COLOR_F iconIdle = winActive_ ? p.text_sec : p.text_muted;
+
+    // Minimize (—)
+    D2D1_RECT_F rMin = D2D1::RectF(xMin, 0.0f, xMax, btnH);
+    if (ncPressedBtn_ == 1) gfx.FillRect(rMin, p.seg_track);
+    else if (ncHoverBtn_ == 1) gfx.FillRect(rMin, p.surface_hover);
+    float mcx = (rMin.left + rMin.right) * 0.5f, mcy = (rMin.top + rMin.bottom) * 0.5f;
+    gfx.DrawLine(std::round(mcx - 5.0f), std::round(mcy) + 0.5f, std::round(mcx + 5.0f), std::round(mcy) + 0.5f,
+                 ncHoverBtn_ == 1 ? p.text : iconIdle, 1.1f);
+
+    // Maximize / Restore (□)
+    D2D1_RECT_F rMax = D2D1::RectF(xMax, 0.0f, xClose, btnH);
+    if (ncPressedBtn_ == 2) gfx.FillRect(rMax, p.seg_track);
+    else if (ncHoverBtn_ == 2) gfx.FillRect(rMax, p.surface_hover);
+    float xcx = std::round((rMax.left + rMax.right) * 0.5f), xcy = std::round((rMax.top + rMax.bottom) * 0.5f);
+    D2D1_COLOR_F maxCol = ncHoverBtn_ == 2 ? p.text : iconIdle;
+    if (hwnd_ && IsZoomed(hwnd_)) {
+        gfx.StrokeRect(D2D1::RectF(xcx - 4.5f, xcy - 2.5f, xcx + 2.5f, xcy + 4.5f), maxCol, 1.05f);
+        gfx.DrawLine(xcx - 2.0f, xcy - 4.5f, xcx + 4.5f, xcy - 4.5f, maxCol, 1.05f);
+        gfx.DrawLine(xcx + 4.5f, xcy - 4.5f, xcx + 4.5f, xcy + 2.0f, maxCol, 1.05f);
+    } else {
+        gfx.StrokeRect(D2D1::RectF(xcx - 4.5f, xcy - 4.5f, xcx + 4.5f, xcy + 4.5f), maxCol, 1.05f);
+    }
+
+    // Close (×) — Windows 11 signature red hover
+    D2D1_RECT_F rClose = D2D1::RectF(xClose, 0.0f, W, btnH);
+    bool closeHot = (ncHoverBtn_ == 3 || ncPressedBtn_ == 3);
+    if (ncPressedBtn_ == 3) gfx.FillRect(rClose, Rgba(0xB02517));
+    else if (ncHoverBtn_ == 3) gfx.FillRect(rClose, Rgba(0xC42B1C));
+    float ccx = std::round((rClose.left + rClose.right) * 0.5f), ccy = std::round((rClose.top + rClose.bottom) * 0.5f);
+    D2D1_COLOR_F closeCol = closeHot ? Rgba(0xFFFFFF) : iconIdle;
+    gfx.DrawLine(ccx - 4.5f, ccy - 4.5f, ccx + 4.5f, ccy + 4.5f, closeCol, 1.2f);
+    gfx.DrawLine(ccx + 4.5f, ccy - 4.5f, ccx - 4.5f, ccy + 4.5f, closeCol, 1.2f);
+}
+
 void AppWindow::RenderTopBar(D2DEngine& gfx, const Palette& p, float W) {
+    // 1. Dedicated 32px native-style titlebar (rendered inside our framebuffer so circular theme wave sweeps 100% seamlessly across it!)
     gfx.FillRect(D2D1::RectF(0, 0, W, kTopBarH), p.bg);
+    D2D1_RECT_F miniLogo = D2D1::RectF(12.0f, 8.0f, 28.0f, 24.0f);
+    gfx.FillRoundRect(miniLogo, 3.5f, Rgba(0x131720));
+    gfx.StrokeRoundRect(miniLogo, 3.5f, Rgba(0x283244));
+    gfx.FillRoundRect(D2D1::RectF(15.0f, 15.5f, 17.4f, 20.5f), 0.7f, Rgba(0x34D399));
+    gfx.FillRoundRect(D2D1::RectF(18.8f, 13.0f, 21.2f, 20.5f), 0.7f, Rgba(0x58A6FF));
+    gfx.FillRoundRect(D2D1::RectF(22.6f, 10.5f, 25.0f, 20.5f), 0.7f, Rgba(0xE5A93C));
+    gfx.DrawTextStr("CS2Log", D2D1::RectF(35.0f, 0.0f, 120.0f, kTitleBarH), 12.0f, 400, winActive_ ? p.text : p.text_muted);
+    RenderWindowCaptionButtons(gfx, p, W);
+
+    // 2. Original spacious 54px navigation bar directly beneath the 32px titlebar
+    const float ny = kTitleBarH;
     gfx.DrawLine(0, kTopBarH - 0.5f, W, kTopBarH - 0.5f, p.border, 1.0f);
 
     float maxW = std::min(1180.0f, W);
@@ -944,60 +1863,102 @@ void AppWindow::RenderTopBar(D2DEngine& gfx, const Palette& p, float W) {
     float xRight = std::floor((W - maxW) * 0.5f + maxW) - 24.0f;
 
     // Left brand
-    D2D1_RECT_F logoR = D2D1::RectF(x0, 15.0f, x0 + 24.0f, 39.0f);
+    D2D1_RECT_F logoR = D2D1::RectF(x0, ny + 15.0f, x0 + 24.0f, ny + 39.0f);
     gfx.FillRoundRect(logoR, 5.0f, Rgba(0x131720));
     gfx.StrokeRoundRect(logoR, 5.0f, Rgba(0x283244));
-    gfx.FillRoundRect(D2D1::RectF(x0 + 4.5f, 26.5f, x0 + 8.3f, 33.5f), 1.0f, Rgba(0x34D399));
-    gfx.FillRoundRect(D2D1::RectF(x0 + 10.1f, 22.8f, x0 + 13.9f, 33.5f), 1.0f, Rgba(0x58A6FF));
-    gfx.FillRoundRect(D2D1::RectF(x0 + 15.7f, 19.0f, x0 + 19.5f, 33.5f), 1.0f, Rgba(0xE5A93C));
-    gfx.DrawTextStr("CS2Log", D2D1::RectF(x0 + 34.0f, 0, x0 + 104.0f, kTopBarH), 16.0f, 700, p.text);
-    RegisterHit(D2D1::RectF(x0, 6.0f, x0 + 98.0f, kTopBarH - 6.0f), "brand", [this]() {
+    gfx.FillRoundRect(D2D1::RectF(x0 + 4.5f, ny + 26.5f, x0 + 8.3f, ny + 33.5f), 1.0f, Rgba(0x34D399));
+    gfx.FillRoundRect(D2D1::RectF(x0 + 10.1f, ny + 22.8f, x0 + 13.9f, ny + 33.5f), 1.0f, Rgba(0x58A6FF));
+    gfx.FillRoundRect(D2D1::RectF(x0 + 15.7f, ny + 19.0f, x0 + 19.5f, ny + 33.5f), 1.0f, Rgba(0xE5A93C));
+    gfx.DrawTextStr("CS2Log", D2D1::RectF(x0 + 34.0f, ny, x0 + 104.0f, ny + kNavBarH), 16.0f, 700, p.text);
+    RegisterHit(D2D1::RectF(x0, ny + 6.0f, x0 + 98.0f, ny + kNavBarH - 6.0f), "brand", [this]() {
         LoadReportData(latestMatchId_);
         SwitchTab("report");
     });
 
     // Static subtle version label baseline-aligned with 16px CS2Log brand title
     gfx.DrawTextStr(std::string("v") + AppUpdater::kAppVersion,
-                    D2D1::RectF(x0 + 100.0f, 19.5f, x0 + 160.0f, 38.5f), 11.5f, 400, p.text_muted);
+                    D2D1::RectF(x0 + 100.0f, ny + 19.5f, x0 + 160.0f, ny + 38.5f), 11.5f, 400, p.text_muted);
 
-    // Dead-center tabs
+    // Dead-center tabs with smooth spatial spring underline indicator
     float cx = W * 0.5f;
     const char* tKeys[3] = { "report", "trends", "matches" };
     const char* tLbls[3] = { "战报", "统计", "对局" };
     float tabW = 64.0f;
+    float targetIndRelX = 0.0f, targetIndW = tabW - 24.0f;
+    float firstTx = cx - 1.5f * (tabW + 8.0f) + 4.0f;
+    float lastTxEnd = firstTx + 2.0f * (tabW + 8.0f) + tabW;
+    tabBarDirtyRect_ = D2D1::RectF(firstTx, kTopBarH - 5.0f, lastTxEnd, kTopBarH + 1.0f);
+
     for (int i = 0; i < 3; i++) {
         float tx = cx + (i - 1.5f) * (tabW + 8.0f) + 4.0f;
-        D2D1_RECT_F tr = D2D1::RectF(tx, 0, tx + tabW, kTopBarH);
+        D2D1_RECT_F tr = D2D1::RectF(tx, ny, tx + tabW, ny + kNavBarH);
         bool act = (activeTab_ == tKeys[i]);
         std::string id = std::string("tab_") + tKeys[i];
-        gfx.DrawTextStr(tLbls[i], tr, 15.0f, act ? 700 : 400, act ? p.text : (IsHovered(id) ? p.text : p.text_sec), TextAlign::Center, VAlign::Center);
-        if (act) gfx.FillRect(D2D1::RectF(tx + 12.0f, kTopBarH - 2.0f, tx + tabW - 12.0f, kTopBarH), p.accent);
+        D2D1_COLOR_F fg = act ? p.text : LerpColor(p.text_sec, p.text, ButtonHoverProgress(id));
+        gfx.DrawTextStr(tLbls[i], tr, 15.0f, act ? 700 : 400, fg, TextAlign::Center, VAlign::Center);
+        if (act) {
+            targetIndRelX = (tx + 12.0f) - cx;
+            targetIndW = tabW - 24.0f;
+        }
         std::string k = tKeys[i];
         RegisterHit(tr, id, [this, k]() { SwitchTab(k); });
     }
+    tabIndX_.SetTarget(targetIndRelX, AnimationsEnabled());
+    tabIndW_.SetTarget(targetIndW, AnimationsEnabled());
+    if (tabIndX_.active || tabIndW_.active) StartAnimTimer();
+    float ix = cx + tabIndX_.value;
+    gfx.FillRoundRect(D2D1::RectF(ix, kTopBarH - 2.5f, ix + tabIndW_.value, kTopBarH), 1.0f, p.accent);
 
-    // Right actions: 4 clean balanced two-char buttons (刷新 / 深色 / 目录 / 关于)
+    // Right actions: original spacious 4 balanced buttons (刷新 / 深色 / 目录 / 关于), always visible with active highlight
     float rx = xRight;
-    D2D1_RECT_F rAbout = D2D1::RectF(rx - 60.0f, 11.0f, rx, 43.0f);
-    DrawButton(gfx, p, rAbout, "btn_about", "关于", false, [this]() { OpenAboutModal(); }, "查看版本、手动检查更新与下载地址");
+    D2D1_RECT_F rAbout = D2D1::RectF(rx - 60.0f, ny + 11.0f, rx, ny + 43.0f);
+    bool aboutAct = (modal_ == ModalType::AboutUpdate && !modalClosing_);
+    if (modal_ == ModalType::AboutUpdate) modalOriginRect_ = rAbout;
+    DrawButton(gfx, p, rAbout, "btn_about", "关于", false, [this, rAbout]() {
+        lastClickRect_ = rAbout;
+        OpenAboutModal();
+    }, "查看版本、手动检查更新与下载地址", false, aboutAct);
     rx -= 68.0f;
 
-    D2D1_RECT_F rDir = D2D1::RectF(rx - 60.0f, 11.0f, rx, 43.0f);
-    DrawButton(gfx, p, rDir, "btn_dir", "目录", false, [this]() { OpenDirModal(); }, "查看日志目录与全平台配置引导");
+    D2D1_RECT_F rDir = D2D1::RectF(rx - 60.0f, ny + 11.0f, rx, ny + 43.0f);
+    bool dirAct = (modal_ == ModalType::DirAndGuide && !modalClosing_);
+    if (modal_ == ModalType::DirAndGuide) modalOriginRect_ = rDir;
+    DrawButton(gfx, p, rDir, "btn_dir", "目录", false, [this, rDir]() {
+        lastClickRect_ = rDir;
+        OpenDirModal();
+    }, "查看日志目录与全平台配置引导", false, dirAct);
     rx -= 68.0f;
 
-    D2D1_RECT_F rTheme = D2D1::RectF(rx - 60.0f, 11.0f, rx, 43.0f);
-    DrawButton(gfx, p, rTheme, "btn_theme", isLight_ ? "深色" : "浅色", false, [this]() { SetTheme(!isLight_, true); }, "切换深色/浅色主题");
+    D2D1_RECT_F rTheme = D2D1::RectF(rx - 60.0f, ny + 11.0f, rx, ny + 43.0f);
+    DrawButton(gfx, p, rTheme, "btn_theme", isLight_ ? "深色" : "浅色", false, [this, rTheme]() {
+        StartThemeRipple(!isLight_, true, (rTheme.left + rTheme.right) * 0.5f, (rTheme.top + rTheme.bottom) * 0.5f);
+    }, "切换深色/浅色主题");
     rx -= 68.0f;
 
-    D2D1_RECT_F rRef = D2D1::RectF(rx - 66.0f, 11.0f, rx, 43.0f);
-    DrawButton(gfx, p, rRef, "btn_refresh", isSyncing_.load() ? "同步中" : "刷新", false, [this]() {
-        StartBackgroundSync(false, true);
-    }, "读取最新对局日志");
+    D2D1_RECT_F rRef = D2D1::RectF(rx - 66.0f, ny + 11.0f, rx, ny + 43.0f);
+    refreshBtnRect_ = rRef;
+    if (refreshSpinActive_) {
+        bool pressed = (pressedId_ == "btn_refresh" && IsHovered("btn_refresh"));
+        D2D1_RECT_F drawR = rRef;
+        if (pressed) { drawR.top += 0.8f; drawR.bottom += 0.8f; }
+        gfx.FillRoundRect(drawR, 6.0f, p.combo_sel_bg);
+        gfx.StrokeRoundRect(drawR, 6.0f, p.accent);
+        float scx = drawR.left + 16.0f;
+        float scy = (drawR.top + drawR.bottom) * 0.5f;
+        gfx.DrawArc(scx, scy, 5.2f, 1.5f, 0.0f, 6.283f, WithAlpha(p.accent, 0.22f));
+        gfx.DrawArc(scx, scy, 5.2f, 1.6f, refreshSpinAngle_, 4.1f, p.accent);
+        gfx.DrawTextStr("刷新", D2D1::RectF(drawR.left + 25.0f, drawR.top, drawR.right - 4.0f, drawR.bottom),
+                        13.0f, 600, p.accent, TextAlign::Center, VAlign::Center);
+        RegisterHit(rRef, "btn_refresh", [this]() { StartBackgroundSync(false, true); }, "正在同步最新对局日志");
+    } else {
+        DrawButton(gfx, p, rRef, "btn_refresh", isSyncing_.load() ? "同步中" : "刷新", false, [this]() {
+            StartBackgroundSync(false, true);
+        }, "读取最新对局日志");
+    }
     rx -= 74.0f;
 
     if (accountOpts_.size() > 1) {
-        D2D1_RECT_F rAcc = D2D1::RectF(rx - 106.0f, 11.0f, rx, 43.0f);
+        D2D1_RECT_F rAcc = D2D1::RectF(rx - 106.0f, ny + 11.0f, rx, ny + 43.0f);
         DrawDropdownBtn(gfx, p, rAcc, "account", accountOpts_, steamId_, [this](const std::string& v) {
             steamId_ = v;
             SyncTrendFilters("none");
@@ -1024,11 +1985,17 @@ void AppWindow::RenderDropdownPopup(D2DEngine& gfx, const Palette& p, float W, f
     float left = std::min(dd.anchor.left, W - popW - 12.0f);
     float top = dd.anchor.bottom + 4.0f;
 
-    D2D1_RECT_F pr = D2D1::RectF(left, top, left + popW, top + popH);
-    // Subtle drop shadow simulation (3 layered translucent rects — zero bitmap effect blur)
-    gfx.FillRoundRect(D2D1::RectF(pr.left, pr.top + 3.0f, pr.right, pr.bottom + 5.0f), 7.0f, Rgba(0x000000, p.is_light ? 0.10f : 0.32f));
+    float prog = ddOpenAnim_.active ? ddOpenAnim_.value : 1.0f;
+    float alpha = std::clamp(prog, 0.0f, 1.0f);
+    float curH = popH * std::max(0.15f, 0.28f + 0.72f * prog);
+    float slideY = -6.0f * (1.0f - alpha);
+    dropdownPopupRect_ = D2D1::RectF(left - 2.0f, top - 8.0f, left + popW + 2.0f, top + popH + 14.0f);
+
+    D2D1_RECT_F pr = D2D1::RectF(left, top + slideY, left + popW, top + slideY + curH);
+    // Subtle drop shadow simulation (zero bitmap effect blur)
+    gfx.FillRoundRect(D2D1::RectF(pr.left, pr.top + 3.0f, pr.right, pr.bottom + 5.0f), 7.0f, Rgba(0x000000, (p.is_light ? 0.10f : 0.32f) * alpha));
     gfx.FillRoundRect(pr, 6.0f, p.surface);
-    gfx.StrokeRoundRect(pr, 6.0f, p.border_strong);
+    gfx.StrokeRoundRect(pr, 6.0f, WithAlpha(p.border_strong, 0.35f + 0.65f * alpha));
 
     gfx.PushClip(D2D1::RectF(pr.left + 1.0f, pr.top + 3.0f, pr.right - 1.0f, pr.bottom - 3.0f));
     float y = pr.top + 4.0f - dd.scroll_y;
@@ -1039,18 +2006,42 @@ void AppWindow::RenderDropdownPopup(D2DEngine& gfx, const Palette& p, float W, f
         bool hov = IsHovered(id);
         if (sel) gfx.FillRoundRect(ir, 4.0f, p.combo_sel_bg);
         else if (hov) gfx.FillRoundRect(ir, 4.0f, p.surface_hover);
+        D2D1_COLOR_F txtCol = sel ? p.accent : p.text;
+        if (alpha < 0.99f) txtCol = LerpColor(p.surface, txtCol, alpha);
         gfx.DrawTextStr(dd.options[i].label, D2D1::RectF(ir.left + 10.0f, ir.top, ir.right - 8.0f, ir.bottom),
-                        13.0f, sel ? 700 : 400, sel ? p.accent : p.text);
+                        13.0f, sel ? 700 : 400, txtCol);
         std::string val = dd.options[i].value;
         auto cb = dd.on_pick;
         RegisterHit(ir, id, [this, cb, val]() {
             dropdown_.reset();
+            ddOpenAnim_.Snap(0.0f);
             if (cb) cb(val);
             Invalidate();
         }, "", true);
         y += itemH;
     }
     gfx.PopClip();
+}
+
+D2D1_RECT_F AppWindow::ComputeChartTooltipRect(float W, float H) const {
+    if (modal_ != ModalType::None || dropdown_ || activeTab_ != "trends" || !trendChart_.HasHover()) return {};
+    const MatchRecord* d = trendChart_.HoveredMatch();
+    if (!d) return {};
+    float tw = 216.0f, th = 128.0f;
+    auto st = MatchPresentation::GetShortStatus(*d);
+    if (st.level == "bad" || st.level == "warn") th += 20.0f;
+    float ax = trendChart_.HoveredAnchorX();
+    float ay = trendChart_.HoveredAnchorY();
+    D2D1_RECT_F cb = trendChart_.LastBounds();
+    float left = (ax + 16.0f + tw > W - 20.0f) ? (ax - tw - 16.0f) : (ax + 16.0f);
+    left = std::clamp(left, 12.0f, std::max(12.0f, W - tw - 12.0f));
+    // Keep tooltip strictly inside chart bounds & viewport so it never clips or leaves artifacts
+    float maxBot = std::min(H - 12.0f, (cb.bottom > cb.top ? cb.bottom - 6.0f : H - 12.0f));
+    float minTop = std::max(kTopBarH + 10.0f, (cb.bottom > cb.top ? cb.top + 4.0f : kTopBarH + 10.0f));
+    float top = ay - 24.0f;
+    if (top + th > maxBot) top = std::max(minTop, maxBot - th);
+    if (top < minTop) top = minTop;
+    return D2D1::RectF(std::round(left), std::round(top), std::round(left + tw), std::round(top + th));
 }
 
 void AppWindow::RenderTooltip(D2DEngine& gfx, const Palette& p, float W, float H) {
@@ -1060,16 +2051,11 @@ void AppWindow::RenderTooltip(D2DEngine& gfx, const Palette& p, float W, float H
     if (modal_ == ModalType::None && activeTab_ == "trends" && trendChart_.HasHover()) {
         const MatchRecord* d = trendChart_.HoveredMatch();
         if (d) {
-            float tw = 216.0f, th = 128.0f;
             auto st = MatchPresentation::GetShortStatus(*d);
             bool showSt = (st.level == "bad" || st.level == "warn");
-            if (showSt) th += 20.0f;
-            float ax = trendChart_.HoveredAnchorX();
-            float left = (ax + 16.0f + tw > W - 20.0f) ? (ax - tw - 16.0f) : (ax + 16.0f);
-            float top = std::max(kTopBarH + 12.0f, trendChart_.HoveredAnchorY() - 24.0f);
-            if (top + th > H - 12.0f) top = H - 12.0f - th;
-            D2D1_RECT_F tr = D2D1::RectF(std::max(12.0f, left), top, std::max(12.0f, left) + tw, top + th);
+            D2D1_RECT_F tr = ComputeChartTooltipRect(W, H);
             chartTipRect_ = tr;
+            gfx.FillRoundRect(D2D1::RectF(tr.left, tr.top + 3.0f, tr.right, tr.bottom + 4.0f), 7.0f, Rgba(0x000000, p.is_light ? 0.08f : 0.28f));
             gfx.FillRoundRect(tr, 6.0f, p.tooltip_bg);
             gfx.StrokeRoundRect(tr, 6.0f, p.border_strong);
 
@@ -1138,13 +2124,62 @@ void AppWindow::RenderTooltip(D2DEngine& gfx, const Palette& p, float W, float H
     gfx.DrawTextStr(hoverTip_, D2D1::RectF(tr.left + 9.0f, tr.top + 7.0f, tr.right - 9.0f, tr.bottom - 7.0f), 12.0f, 400, p.text, TextAlign::Left, VAlign::Top, true, false, false);
 }
 
+void AppWindow::RenderBackToTopButton(D2DEngine& gfx, const Palette& p, float W, float H) {
+    if (modal_ != ModalType::None || dropdown_) return;
+    float vis = std::clamp(backToTopAnim_.value, 0.0f, 1.0f);
+    if (vis <= 0.005f) {
+        backToTopDirtyRect_ = {};
+        return;
+    }
+
+    float ht = ButtonHoverProgress("btn_scroll_top");
+    float pt = btnFb_.PressProgress("btn_scroll_top");
+    float size = 36.0f * (0.88f + 0.12f * vis) - 1.2f * pt;
+    float cx = W - 34.0f;
+    float cy = H - 34.0f + (1.0f - vis) * 10.0f + 0.6f * pt;
+    float half = size * 0.5f;
+    D2D1_RECT_F br = D2D1::RectF(cx - half, cy - half, cx + half, cy + half);
+    float rad = half;
+    backToTopDirtyRect_ = ComputeBackToTopCapRect(W, H);
+
+    // Subtle 1px grounded elevation halo (zero heavy blur cost)
+    D2D1_RECT_F sh = D2D1::RectF(br.left - 0.5f, br.top + 1.0f, br.right + 0.5f, br.bottom + 2.0f);
+    gfx.FillRoundRect(sh, rad + 0.5f, D2D1::ColorF(0.0f, 0.0f, 0.0f, (isLight_ ? 0.07f : 0.24f) * vis));
+
+    D2D1_COLOR_F bgCol = LerpColor(p.surface, p.surface_hover, ht);
+    D2D1_COLOR_F bdCol = LerpColor(p.border_strong, p.text_muted, ht);
+    gfx.FillRoundRect(br, rad, WithAlpha(bgCol, vis));
+    gfx.StrokeRoundRect(br, rad, WithAlpha(bdCol, vis));
+
+    // Crisp vector "Back to Top" glyph (top bar + upward arrow, nudges up 1.5px on hover)
+    D2D1_COLOR_F icCol = WithAlpha(LerpColor(p.text_sec, p.text, ht), vis);
+    float iy = cy - 1.5f * ht;
+    float barY = iy - 5.2f;
+    gfx.DrawLine(cx - 4.8f, barY, cx + 4.8f, barY, icCol, 1.5f);
+    gfx.DrawLine(cx, iy - 1.8f, cx, iy + 5.8f, icCol, 1.5f);
+    gfx.DrawLine(cx - 4.2f, iy + 2.2f, cx, iy - 2.0f, icCol, 1.5f);
+    gfx.DrawLine(cx + 4.2f, iy + 2.2f, cx, iy - 2.0f, icCol, 1.5f);
+
+    if (vis > 0.35f) {
+        D2D1_RECT_F hitR = D2D1::RectF(W - 52.0f, H - 52.0f, W - 16.0f, H - 16.0f);
+        RegisterHit(hitR, "btn_scroll_top", [this]() { ScrollToSmooth(0.0f); }, "回到顶部 (Home)");
+    }
+}
+
 void AppWindow::RenderToast(D2DEngine& gfx, const Palette& p, float W, float H) {
-    if (toastMsg_.empty() || GetTickCount64() > toastUntilMs_) return;
+    if (toastMsg_.empty()) return;
+    float alpha = toastAnim_.active ? toastAnim_.value : (toastExiting_ ? 0.0f : 1.0f);
+    if (alpha <= 0.01f) return;
     float tw = gfx.MeasureTextWidth(toastMsg_, 13.0f, 400) + 32.0f;
     float th = 36.0f;
-    D2D1_RECT_F r = D2D1::RectF((W - tw) * 0.5f, H - 56.0f, (W + tw) * 0.5f, H - 56.0f + th);
-    gfx.FillRoundRect(r, 6.0f, p.pri_bg);
-    gfx.DrawTextStr(toastMsg_, r, 13.0f, 450, p.pri_text, TextAlign::Center, VAlign::Center, false, true);
+    float yOff = 8.0f * (1.0f - alpha);
+    D2D1_RECT_F r = D2D1::RectF((W - tw) * 0.5f, H - 56.0f + yOff, (W + tw) * 0.5f, H - 56.0f + th + yOff);
+    toastRect_ = D2D1::RectF((W - tw) * 0.5f, H - 56.0f, (W + tw) * 0.5f, H - 56.0f + th);
+    D2D1_COLOR_F bg = WithAlpha(p.pri_bg, alpha);
+    D2D1_COLOR_F effBg = LerpColor(p.bg, p.pri_bg, alpha);
+    D2D1_COLOR_F fg = LerpColor(effBg, p.pri_text, alpha);
+    gfx.FillRoundRect(r, 6.0f, bg);
+    gfx.DrawTextStr(toastMsg_, r, 13.0f, 450, fg, TextAlign::Center, VAlign::Center, false, true);
 }
 
 void AppWindow::RenderFrame(HDC paintDc, const RECT* dirtyRc) {
@@ -1156,18 +2191,131 @@ void AppWindow::RenderFrame(HDC paintDc, const RECT* dirtyRc) {
     winH_ = ph / gfx_.DpiScale();
 
     if (!gfx_.BeginFrame(pw, ph, dirtyRc)) return;
-    Palette pal = Palette::Get(isLight_);
-    hits_.clear();
-    gfx_.Clear(pal.bg);
 
-    // Main scrollable content area below top bar
+    // Fast path 1: 180Hz scanline circular theme reveal (~0.2ms/frame, zero text re-shaping)
+    if (themeRippleAnim_.active && !themeOldBuf_.empty() && !themeNewBuf_.empty() &&
+        pw == themeSnapW_ && ph == themeSnapH_) {
+        gfx_.CompositeCircularReveal(themeOldBuf_, themeNewBuf_, themeSnapW_, themeSnapH_, themeSnapStride_,
+                                     themeRippleX_, themeRippleY_, themeRippleMaxR_ * themeRippleAnim_.value);
+        gfx_.EndFrameAndBlit(paintDc, nullptr);
+        scrollCacheValid_ = false;
+        return;
+    }
+
+    // Fast path 2: 180Hz directional horizontal tab push ("推箱子", ~0.18ms/frame, live topbar)
+    if (tabPushAnim_.active && !tabOldBuf_.empty() && !tabNewBuf_.empty()) {
+        Palette pal = Palette::Get(isLight_);
+        hits_.clear();
+        gfx_.CompositeHorizontalPush(tabOldBuf_, tabNewBuf_, tabSnapW_, tabSnapH_, tabSnapStride_,
+                                     kTopBarH, tabPushAnim_.value, tabPushDir_);
+        RenderTopBar(gfx_, pal, winW_);
+        RenderToast(gfx_, pal, winW_, winH_);
+        gfx_.EndFrameAndBlit(paintDc, nullptr);
+        scrollCacheValid_ = false;
+        return;
+    }
+
+    Palette pal = Palette::Get(isLight_);
+    float dpi = gfx_.DpiScale();
     float viewH = std::max(1.0f, winH_ - kTopBarH);
     float maxContentW = std::min(1180.0f, winW_);
     float x0 = std::floor((winW_ - maxContentW) * 0.5f) + 24.0f;
     float cw = maxContentW - 48.0f;
 
-    gfx_.PushClip(D2D1::RectF(0, kTopBarH, winW_, winH_));
-    float yStart = kTopBarH + 22.0f - scrollY_;
+    bool cleanViewportState = (paintDc != nullptr) &&
+        (modal_ == ModalType::None) && !dropdown_ && hoverTip_.empty() && toastMsg_.empty() &&
+        !proAnim_.active && proElapsed_ < 0.0f && chartEnterElapsed_ < 0.0f && !hoverAnim_.active &&
+        !btnFb_.HasActive() && hoverId_.empty() && prevHoverId_.empty();
+    bool isFullDirty = (dirtyRc == nullptr) ||
+        (dirtyRc->left <= 0 && dirtyRc->top <= (int)std::ceil(kTopBarH * dpi) &&
+         dirtyRc->right >= pw && dirtyRc->bottom >= ph);
+
+    // Fast path 3: 180Hz exact-pixel ScrollViewport blit-shift (~0.4ms/frame, ZERO ClearType overdraw, ZERO 1px jitter!)
+    // Seamlessly supports Sticky Header (shifts only below sticky band) & Floating Back-to-Top (restores ~8KB clean strip)
+    int curScrollPhysY = (int)std::lround(scrollY_ * dpi);
+    int viewTopPhys = (int)std::ceil(kTopBarH * dpi);
+    int curStickyPhysH = (int)std::ceil(MatchesStickyHeaderH() * dpi);
+    int scrollBandTopPhys = viewTopPhys + curStickyPhysH;
+    int scrollBandPhysH = std::max(0, ph - scrollBandTopPhys);
+    int deltaPhysY = curScrollPhysY - scrollCacheScrollPhysY_;
+    if (cleanViewportState && isFullDirty && scrollCacheValid_ &&
+        scrollCacheTab_ == activeTab_ && scrollCacheLight_ == isLight_ &&
+        scrollCacheW_ == pw && scrollCacheH_ == ph &&
+        scrollCacheStickyPhysH_ == curStickyPhysH &&
+        deltaPhysY != 0 && std::abs(deltaPhysY) < (scrollBandPhysH - 16)) {
+        int sbLeftPhys = std::max(0, pw - (int)std::ceil(14.0f * dpi));
+        if (fabBgValid_ && fabBgW_ > 0 && fabBgH_ > 0) {
+            gfx_.RestoreRectPhys(fabBgX_, fabBgY_, fabBgW_, fabBgH_, fabBgBuf_);
+        }
+        gfx_.ScrollViewportPixels(scrollBandTopPhys, ph, 0, sbLeftPhys, deltaPhysY);
+
+        // Exact integer physical pixel exposed band (ZERO overlap -> ZERO ClearType double-stamp!)
+        int expTopPhys = (deltaPhysY > 0) ? (ph - deltaPhysY) : scrollBandTopPhys;
+        int expBotPhys = (deltaPhysY > 0) ? ph : (scrollBandTopPhys - deltaPhysY);
+        expTopPhys = std::clamp(expTopPhys, scrollBandTopPhys, ph);
+        expBotPhys = std::clamp(expBotPhys, expTopPhys, ph);
+
+        hits_.clear();
+        gfx_.PushClipPhys(0, expTopPhys, sbLeftPhys, expBotPhys);
+        gfx_.Clear(pal.bg);
+        float yStart = std::round((kTopBarH + 22.0f - scrollY_) * dpi) / dpi;
+        float y = yStart;
+        if (activeTab_ == "report") RenderReportPage(gfx_, pal, x0, cw, y);
+        else if (activeTab_ == "trends") RenderTrendsPage(gfx_, pal, x0, cw, y);
+        else RenderMatchesPage(gfx_, pal, x0, cw, y);
+        contentHeight_ = (y - yStart) + 44.0f;
+        gfx_.PopClip();
+
+        // Redraw right scrollbar lane cleanly (~0.01ms)
+        float maxScroll = std::max(0.0f, contentHeight_ - viewH);
+        gfx_.PushClipPhys(sbLeftPhys, viewTopPhys, pw, ph);
+        gfx_.Clear(pal.bg);
+        mainScrollTrack_ = {};
+        mainScrollThumb_ = {};
+        if (contentHeight_ > viewH + 2.0f) {
+            float sbX = winW_ - 9.0f;
+            mainScrollTrack_ = D2D1::RectF(sbX, kTopBarH + 4.0f, sbX + 5.0f, winH_ - 4.0f);
+            float trackH = mainScrollTrack_.bottom - mainScrollTrack_.top;
+            float thumbH = std::max(36.0f, trackH * (viewH / contentHeight_));
+            float thumbY = mainScrollTrack_.top + (maxScroll > 0.0f ? (scrollY_ / maxScroll) * (trackH - thumbH) : 0.0f);
+            mainScrollThumb_ = D2D1::RectF(sbX, thumbY, sbX + 5.0f, thumbY + thumbH);
+            gfx_.FillRoundRect(mainScrollThumb_, 2.5f, pal.scroll_thumb);
+        }
+        gfx_.PopClip();
+
+        // Refresh topbar hits (cheap, zero extra text shaping)
+        gfx_.PushClipPhys(0, 0, 0, 0);
+        RenderTopBar(gfx_, pal, winW_);
+        gfx_.PopClip();
+
+        // Capture clean backing strip & paint floating Back-to-Top button above scrolled rows
+        if (backToTopAnim_.value > 0.005f) {
+            D2D1_RECT_F capR = ComputeBackToTopCapRect(winW_, winH_);
+            int cx0 = std::clamp((int)std::floor(capR.left * dpi), 0, sbLeftPhys);
+            int cy0 = std::clamp((int)std::floor(capR.top * dpi), scrollBandTopPhys, ph);
+            int cx1 = std::clamp((int)std::ceil(capR.right * dpi), cx0, sbLeftPhys);
+            int cy1 = std::clamp((int)std::ceil(capR.bottom * dpi), cy0, ph);
+            fabBgX_ = cx0; fabBgY_ = cy0;
+            fabBgValid_ = gfx_.CaptureRectPhys(cx0, cy0, cx1, cy1, fabBgBuf_, fabBgW_, fabBgH_);
+            gfx_.PushClipPhys(0, scrollBandTopPhys, sbLeftPhys, ph);
+            RenderBackToTopButton(gfx_, pal, winW_, winH_);
+            gfx_.PopClip();
+        } else {
+            ReleaseFabBgBuffer();
+        }
+
+        scrollCacheScrollPhysY_ = curScrollPhysY;
+        scrollCacheStickyPhysH_ = curStickyPhysH;
+        RECT viewBlit{ 0, viewTopPhys, pw, ph };
+        gfx_.EndFrameAndBlit(paintDc, &viewBlit);
+        return;
+    }
+
+    hits_.clear();
+    gfx_.Clear(pal.bg);
+
+    gfx_.PushClipPhys(0, viewTopPhys, pw, ph);
+    float yStart = std::round((kTopBarH + 22.0f - scrollY_) * dpi) / dpi;
     float y = yStart;
     if (activeTab_ == "report") RenderReportPage(gfx_, pal, x0, cw, y);
     else if (activeTab_ == "trends") RenderTrendsPage(gfx_, pal, x0, cw, y);
@@ -1177,6 +2325,7 @@ void AppWindow::RenderFrame(HDC paintDc, const RECT* dirtyRc) {
     // Clamp scroll if content shrank
     float maxScroll = std::max(0.0f, contentHeight_ - viewH);
     if (scrollY_ > maxScroll) scrollY_ = maxScroll;
+    UpdateBackToTopVisibility();
 
     // Vertical thin scrollbar
     mainScrollTrack_ = {};
@@ -1190,16 +2339,52 @@ void AppWindow::RenderFrame(HDC paintDc, const RECT* dirtyRc) {
         mainScrollThumb_ = D2D1::RectF(sbX, thumbY, sbX + 5.0f, thumbY + thumbH);
         gfx_.FillRoundRect(mainScrollThumb_, 2.5f, pal.scroll_thumb);
     }
+
+    // Floating Back-to-Top button (captures clean backing strip for 180Hz fast-path before drawing)
+    int sbLeftFullPhys = std::max(0, pw - (int)std::ceil(14.0f * dpi));
+    if (modal_ == ModalType::None && !dropdown_ && backToTopAnim_.value > 0.005f) {
+        if (cleanViewportState && isFullDirty) {
+            D2D1_RECT_F capR = ComputeBackToTopCapRect(winW_, winH_);
+            int cx0 = std::clamp((int)std::floor(capR.left * dpi), 0, sbLeftFullPhys);
+            int cy0 = std::clamp((int)std::floor(capR.top * dpi), scrollBandTopPhys, ph);
+            int cx1 = std::clamp((int)std::ceil(capR.right * dpi), cx0, sbLeftFullPhys);
+            int cy1 = std::clamp((int)std::ceil(capR.bottom * dpi), cy0, ph);
+            fabBgX_ = cx0; fabBgY_ = cy0;
+            fabBgValid_ = gfx_.CaptureRectPhys(cx0, cy0, cx1, cy1, fabBgBuf_, fabBgW_, fabBgH_);
+        } else {
+            fabBgValid_ = false;
+        }
+        RenderBackToTopButton(gfx_, pal, winW_, winH_);
+    } else if (isFullDirty) {
+        ReleaseFabBgBuffer();
+    }
     gfx_.PopClip();
 
     // Fixed top bar above content
     RenderTopBar(gfx_, pal, winW_);
 
     // Modal & dropdown overlays
-    if (modal_ != ModalType::None) RenderModal(gfx_, pal, winW_, winH_);
+    if (modal_ != ModalType::None) {
+        RenderModal(gfx_, pal, winW_, winH_);
+        // Keep window caption controls crisp & visible above modal scrim
+        RenderWindowCaptionButtons(gfx_, pal, winW_);
+    }
     RenderDropdownPopup(gfx_, pal, winW_, winH_);
     RenderTooltip(gfx_, pal, winW_, winH_);
     RenderToast(gfx_, pal, winW_, winH_);
+
+    if (cleanViewportState && isFullDirty) {
+        scrollCacheValid_ = true;
+        scrollCacheTab_ = activeTab_;
+        scrollCacheLight_ = isLight_;
+        scrollCacheW_ = pw;
+        scrollCacheH_ = ph;
+        scrollCacheScrollPhysY_ = (int)std::lround(scrollY_ * dpi);
+        scrollCacheStickyPhysH_ = curStickyPhysH;
+    } else if (paintDc != nullptr) {
+        scrollCacheValid_ = false;
+        fabBgValid_ = false;
+    }
 
     gfx_.EndFrameAndBlit(paintDc, dirtyRc);
 }
@@ -1219,7 +2404,6 @@ void AppWindow::DestroyModalEditControls() {
     kill(hEditMsTitle_);
     kill(hEditMsTime_);
     kill(hEditMsNote_);
-    modalEditsCreated_ = false;
 }
 
 std::string AppWindow::GetEditTextUtf8(HWND hEdit) {
@@ -1238,20 +2422,63 @@ void AppWindow::SetEditTextUtf8(HWND hEdit, const std::string& s) {
 }
 
 void AppWindow::OpenDirModal() {
+    if (modalClosing_) FinishModalClose();
     dropdown_.reset();
     DestroyModalEditControls();
     modal_ = ModalType::DirAndGuide;
+    modalClosing_ = false;
     modalError_.clear();
-    modalDiag_ = core_.GetLogDiagnostics();
+    // Use cached diagnostics immediately for 0ms disk I/O latency, refresh asynchronously in background
+    bool usedCache = false;
+    {
+        std::lock_guard<std::mutex> lk(diagMtx_);
+        if (hasCachedDiag_) {
+            modalDiag_ = cachedDiag_;
+            usedCache = true;
+        }
+    }
+    if (!usedCache && !AnimationsEnabled()) {
+        modalDiag_ = core_.GetLogDiagnostics();
+    }
+    modalOriginRect_ = lastClickRect_;
+    lastClickRect_ = {};
+    hoverTip_.clear();
+    modalAnim_.StartFrom(0.0f, 1.0f, AnimationsEnabled());
     SyncModalEditControls();
+    if (modalAnim_.active) {
+        SetModalEditVisibility(false);
+        CaptureModalSnapshot();
+        QueryPerformanceCounter(&lastAnimQpc_);
+        StartAnimTimer();
+    }
+    if (AnimationsEnabled()) {
+        auto alive = aliveFlag_;
+        HWND targetHwnd = hwnd_;
+        std::thread([this, alive, targetHwnd]() {
+            LogDiagnostics d = core_.GetLogDiagnostics();
+            if (alive->load()) {
+                {
+                    std::lock_guard<std::mutex> lk(diagMtx_);
+                    cachedDiag_ = std::move(d);
+                    hasCachedDiag_ = true;
+                }
+                if (targetHwnd) PostMessageW(targetHwnd, WM_APP_DIAG_DONE, 0, 0);
+            }
+        }).detach();
+    }
     Invalidate();
 }
 
 void AppWindow::OpenMilestoneModal(const Milestone* editMs) {
+    if (modalClosing_) FinishModalClose();
     dropdown_.reset();
     DestroyModalEditControls();
     modal_ = ModalType::Milestone;
+    modalClosing_ = false;
     modalError_.clear();
+    modalOriginRect_ = lastClickRect_;
+    lastClickRect_ = {};
+    hoverTip_.clear();
     if (editMs) {
         editMilestoneId_ = editMs->id;
         msUseNow_ = false;
@@ -1261,6 +2488,7 @@ void AppWindow::OpenMilestoneModal(const Milestone* editMs) {
         msUseNow_ = true;
         msCategory_ = "硬件";
     }
+    modalAnim_.StartFrom(0.0f, 1.0f, AnimationsEnabled());
     SyncModalEditControls();
     if (editMs) {
         SetEditTextUtf8(hEditMsTitle_, editMs->title);
@@ -1269,23 +2497,53 @@ void AppWindow::OpenMilestoneModal(const Milestone* editMs) {
     } else {
         SetEditTextUtf8(hEditMsTime_, TodayNowLocalStr());
     }
+    if (modalAnim_.active) {
+        SetModalEditVisibility(false);
+        CaptureModalSnapshot();
+        StartAnimTimer();
+    }
     Invalidate();
+}
+
+void AppWindow::OpenMatchNoteModalById(int matchId) {
+    if (currentMatch_ && currentMatch_->id == matchId) {
+        OpenMatchNoteModal(*currentMatch_);
+        return;
+    }
+    for (const auto& m : allMatches_) {
+        if (m.id == matchId) { OpenMatchNoteModal(m); return; }
+    }
+    for (const auto& m : recentMatches_) {
+        if (m.id == matchId) { OpenMatchNoteModal(m); return; }
+    }
+    auto detail = core_.store.GetMatchDetail(matchId);
+    if (detail) OpenMatchNoteModal(*detail);
 }
 
 void AppWindow::OpenMatchNoteModal(const MatchRecord& m) {
     if (m.match_uid.empty()) return;
+    if (modalClosing_) FinishModalClose();
     dropdown_.reset();
     DestroyModalEditControls();
     modal_ = ModalType::MatchNote;
+    modalClosing_ = false;
     modalError_.clear();
+    modalOriginRect_ = lastClickRect_;
+    lastClickRect_ = {};
+    hoverTip_.clear();
     editNoteMatchUid_ = m.match_uid;
     editNoteHasUserNote_ = !m.user_note.empty();
     editNoteSubtitle_ = MatchPresentation::FmtShortTime(m.ended_at) + " · " +
                         MatchPresentation::MapZh(m.map_name) + " · " +
                         MatchPresentation::FormatModeWithSource(m);
+    modalAnim_.StartFrom(0.0f, 1.0f, AnimationsEnabled());
     SyncModalEditControls();
     SetEditTextUtf8(hEditMsNote_, m.user_note);
-    if (hEditMsNote_) {
+    if (modalAnim_.active) {
+        SetModalEditVisibility(false);
+        CaptureModalSnapshot();
+        StartAnimTimer();
+    } else if (hEditMsNote_) {
         SetFocus(hEditMsNote_);
         SendMessageW(hEditMsNote_, EM_SETSEL, 0, -1);
     }
@@ -1307,10 +2565,23 @@ void AppWindow::SubmitMatchNote(bool clearNote) {
 }
 
 void AppWindow::OpenAboutModal() {
+    if (modalClosing_) FinishModalClose();
     dropdown_.reset();
     DestroyModalEditControls();
     modal_ = ModalType::AboutUpdate;
+    modalClosing_ = false;
     modalError_.clear();
+    modalOriginRect_ = lastClickRect_;
+    lastClickRect_ = {};
+    hoverTip_.clear();
+    modalAnim_.StartFrom(0.0f, 1.0f, AnimationsEnabled());
+    if (modalAnim_.active) {
+        CaptureModalSnapshot();
+        QueryPerformanceCounter(&lastAnimQpc_);
+        StartAnimTimer();
+    } else if (updateSpinActive_ && AnimationsEnabled()) {
+        StartAnimTimer();
+    }
     Invalidate();
 }
 
@@ -1319,6 +2590,15 @@ void AppWindow::StartUpdateCheck() {
     {
         std::lock_guard<std::mutex> lk(updateMtx_);
         updateResult_.reset();
+    }
+    updateSpinActive_ = AnimationsEnabled();
+    updateSpinAngle_ = 0.0f;
+    // Calm minimum 680ms dwell so fast mirror replies don't look like an abrupt flash
+    updateMinSpinUntilMs_ = AnimationsEnabled() ? (GetTickCount64() + 680) : 0;
+    updateRevealAnim_.Snap(0.0f);
+    if (AnimationsEnabled()) {
+        QueryPerformanceCounter(&lastAnimQpc_);
+        StartAnimTimer();
     }
     Invalidate();
     auto alive = aliveFlag_;
@@ -1337,10 +2617,26 @@ void AppWindow::StartUpdateCheck() {
 }
 
 void AppWindow::CloseModal() {
-    modal_ = ModalType::None;
-    modalError_.clear();
-    dropdown_.reset();
+    if (modal_ == ModalType::None) return;
+    if (!AnimationsEnabled() || !hwnd_ || !IsWindowVisible(hwnd_)) {
+        FinishModalClose();
+        Invalidate();
+        return;
+    }
+    if (modalClosing_) return;
+    if (modalSnapBuf_.empty()) CaptureModalSnapshot();
     DestroyModalEditControls();
+    dropdown_.reset();
+    hoverTip_.clear();
+    modalClosing_ = true;
+    // Interruptible symmetric spring back to 0.0 (inherits current velocity if cancelled mid-open!)
+    if (!modalAnim_.initialized) modalAnim_.Snap(1.0f);
+    modalAnim_.SetTarget(0.0f, true, 0.0025f);
+    if (modalAnim_.active) {
+        StartAnimTimer();
+    } else {
+        FinishModalClose();
+    }
     Invalidate();
 }
 
@@ -1349,6 +2645,7 @@ void AppWindow::SyncModalEditControls() {
     EnsureEditFont();
     float s = gfx_.DpiScale();
     auto px = [s](float dip) { return (int)std::lround(dip * s); };
+    DWORD visFlag = modalAnim_.active ? 0u : WS_VISIBLE;
 
     if (modal_ == ModalType::DirAndGuide) {
         float mw = std::min(680.0f, winW_ - 48.0f);
@@ -1358,7 +2655,7 @@ void AppWindow::SyncModalEditControls() {
         float ex = mx + 32.0f, ey = my + 347.0f, ew = mw - 144.0f;
         if (!hEditPath_) {
             hEditPath_ = CreateWindowExW(0, L"EDIT", Utf8ToWide(core_.log_dir).c_str(),
-                WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, px(ex), px(ey), px(ew), px(20), hwnd_, (HMENU)3001, GetModuleHandleW(nullptr), nullptr);
+                WS_CHILD | visFlag | ES_AUTOHSCROLL, px(ex), px(ey), px(ew), px(20), hwnd_, (HMENU)3001, GetModuleHandleW(nullptr), nullptr);
             SendMessageW(hEditPath_, WM_SETFONT, (WPARAM)hEditFont_, TRUE);
         } else {
             MoveWindow(hEditPath_, px(ex), px(ey), px(ew), px(20), TRUE);
@@ -1372,7 +2669,7 @@ void AppWindow::SyncModalEditControls() {
         float yNote = msUseNow_ ? (my + 233.0f) : (my + 299.0f);
 
         if (!hEditMsTitle_) {
-            hEditMsTitle_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+            hEditMsTitle_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | visFlag | ES_AUTOHSCROLL,
                 px(ex), px(yTitle), px(ew), px(20), hwnd_, (HMENU)3002, GetModuleHandleW(nullptr), nullptr);
             SendMessageW(hEditMsTitle_, WM_SETFONT, (WPARAM)hEditFont_, TRUE);
         } else {
@@ -1383,11 +2680,11 @@ void AppWindow::SyncModalEditControls() {
                 px(ex), px(yTime), px(ew), px(20), hwnd_, (HMENU)3003, GetModuleHandleW(nullptr), nullptr);
             SendMessageW(hEditMsTime_, WM_SETFONT, (WPARAM)hEditFont_, TRUE);
         }
-        ShowWindow(hEditMsTime_, msUseNow_ ? SW_HIDE : SW_SHOW);
+        ShowWindow(hEditMsTime_, (!modalAnim_.active && !msUseNow_) ? SW_SHOW : SW_HIDE);
         if (!msUseNow_) MoveWindow(hEditMsTime_, px(ex), px(yTime), px(ew), px(20), TRUE);
 
         if (!hEditMsNote_) {
-            hEditMsNote_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+            hEditMsNote_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | visFlag | ES_AUTOHSCROLL,
                 px(ex), px(yNote), px(ew), px(20), hwnd_, (HMENU)3004, GetModuleHandleW(nullptr), nullptr);
             SendMessageW(hEditMsNote_, WM_SETFONT, (WPARAM)hEditFont_, TRUE);
         } else {
@@ -1398,14 +2695,13 @@ void AppWindow::SyncModalEditControls() {
         float mx = (winW_ - mw) * 0.5f, my = (winH_ - mh) * 0.5f;
         float ex = mx + 32.0f, ey = my + 89.0f, ew = mw - 64.0f;
         if (!hEditMsNote_) {
-            hEditMsNote_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+            hEditMsNote_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | visFlag | ES_AUTOHSCROLL,
                 px(ex), px(ey), px(ew), px(20), hwnd_, (HMENU)3005, GetModuleHandleW(nullptr), nullptr);
             SendMessageW(hEditMsNote_, WM_SETFONT, (WPARAM)hEditFont_, TRUE);
         } else {
             MoveWindow(hEditMsNote_, px(ex), px(ey), px(ew), px(20), TRUE);
         }
     }
-    modalEditsCreated_ = true;
 }
 
 // ---------------- Win32 WndProc ----------------
@@ -1424,6 +2720,108 @@ LRESULT CALLBACK AppWindow::StaticWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
 LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_NCCALCSIZE:
+        if (wp == TRUE) {
+            auto* ncp = reinterpret_cast<NCCALCSIZE_PARAMS*>(lp);
+            if (IsZoomed(hwnd_)) {
+                int fx = GetDpiMetric(hwnd_, SM_CXSIZEFRAME) + GetDpiMetric(hwnd_, SM_CXPADDEDBORDER);
+                int fy = GetDpiMetric(hwnd_, SM_CYSIZEFRAME) + GetDpiMetric(hwnd_, SM_CXPADDEDBORDER);
+                ncp->rgrc[0].left   += fx;
+                ncp->rgrc[0].top    += fy;
+                ncp->rgrc[0].right  -= fx;
+                ncp->rgrc[0].bottom -= fy;
+            }
+            return 0;
+        }
+        break;
+    case WM_NCACTIVATE:
+        winActive_ = (wp != FALSE);
+        if (!IsIconic(hwnd_)) {
+            InvalidateDipRect(D2D1::RectF(0, 0, winW_, kTopBarH));
+            return TRUE;
+        }
+        break;
+    case WM_NCHITTEST: {
+        POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        ScreenToClient(hwnd_, &pt);
+        RECT cr{};
+        GetClientRect(hwnd_, &cr);
+        float s = gfx_.DpiScale();
+        float dx = pt.x / s;
+        float dy = pt.y / s;
+        bool zoomed = IsZoomed(hwnd_) != FALSE;
+
+        if (!zoomed) {
+            int bdr = std::max(5, (int)std::lround(6.0f * s));
+            int topBdr = std::max(4, (int)std::lround(5.0f * s));
+            bool onL = pt.x < bdr;
+            bool onR = pt.x >= cr.right - bdr;
+            bool onT = pt.y < topBdr;
+            bool onB = pt.y >= cr.bottom - bdr;
+            if (onT && onL) return HTTOPLEFT;
+            if (onT && onR) return HTTOPRIGHT;
+            if (onB && onL) return HTBOTTOMLEFT;
+            if (onB && onR) return HTBOTTOMRIGHT;
+            if (onT) return HTTOP;
+            if (onB) return HTBOTTOM;
+            if (onL) return HTLEFT;
+            if (onR) return HTRIGHT;
+        }
+
+        if (dy >= 0.0f && dy < kTitleBarH) {
+            if (dx >= winW_ - 46.0f) return HTCLOSE;
+            if (dx >= winW_ - 92.0f) return HTMAXBUTTON; // Enables native Win11 Snap Layouts flyout!
+            if (dx >= winW_ - 138.0f) return HTMINBUTTON;
+            return HTCAPTION;
+        }
+        return HTCLIENT;
+    }
+    case WM_NCMOUSEMOVE: {
+        int want = (wp == HTMINBUTTON) ? 1 : ((wp == HTMAXBUTTON) ? 2 : ((wp == HTCLOSE) ? 3 : 0));
+        if (!trackingNcLeave_) {
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE | TME_NONCLIENT, hwnd_, 0 };
+            TrackMouseEvent(&tme);
+            trackingNcLeave_ = true;
+        }
+        if (want != ncHoverBtn_) {
+            ncHoverBtn_ = want;
+            InvalidateDipRect(D2D1::RectF(winW_ - 142.0f, 0.0f, winW_, kTitleBarH));
+        }
+        if (!hoverTip_.empty()) {
+            hoverTip_.clear();
+            Invalidate();
+        }
+        break;
+    }
+    case WM_NCMOUSELEAVE:
+        trackingNcLeave_ = false;
+        if (ncHoverBtn_ != 0 || ncPressedBtn_ != 0) {
+            ncHoverBtn_ = 0;
+            ncPressedBtn_ = 0;
+            InvalidateDipRect(D2D1::RectF(winW_ - 142.0f, 0.0f, winW_, kTitleBarH));
+        }
+        return 0;
+    case WM_NCLBUTTONDOWN:
+        if (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE) {
+            ncPressedBtn_ = (wp == HTMINBUTTON) ? 1 : ((wp == HTMAXBUTTON) ? 2 : 3);
+            InvalidateDipRect(D2D1::RectF(winW_ - 142.0f, 0.0f, winW_, kTitleBarH));
+            return 0;
+        }
+        break;
+    case WM_NCLBUTTONUP:
+        if (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE) {
+            int btn = (wp == HTMINBUTTON) ? 1 : ((wp == HTMAXBUTTON) ? 2 : 3);
+            int wasPressed = ncPressedBtn_;
+            ncPressedBtn_ = 0;
+            InvalidateDipRect(D2D1::RectF(winW_ - 142.0f, 0.0f, winW_, kTitleBarH));
+            if (wasPressed == btn) {
+                if (btn == 1) ShowWindow(hwnd_, SW_MINIMIZE);
+                else if (btn == 2) ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+                else if (btn == 3) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+            }
+            return 0;
+        }
+        break;
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -1435,32 +2833,45 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SIZE:
         if (wp == SIZE_MINIMIZED) {
+            SnapAllAnimations();
             gfx_.ReleaseSurface();
             _heapmin();
             HeapCompact(GetProcessHeap(), 0);
             SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
             return 0;
         }
+        SnapAllAnimations();
         if (modal_ != ModalType::None) SyncModalEditControls();
         Invalidate();
         return 0;
+    case WM_SETTINGCHANGE:
+        systemAnimEnabled_ = QuerySystemAnimationsEnabled();
+        if (!AnimationsEnabled()) SnapAllAnimations();
+        return 0;
     case WM_SETCURSOR:
         // Only handle cursor for our own main HWND; let child EDIT controls natively show IDC_IBEAM!
-        if (reinterpret_cast<HWND>(wp) == hwnd_ && LOWORD(lp) == HTCLIENT) {
-            LPCWSTR cur = cursorKind_ == 2 ? IDC_IBEAM : (cursorKind_ == 1 ? IDC_HAND : IDC_ARROW);
-            SetCursor(LoadCursorW(nullptr, cur));
-            return TRUE;
+        if (reinterpret_cast<HWND>(wp) == hwnd_) {
+            WORD ht = LOWORD(lp);
+            if (ht == HTCLIENT) {
+                LPCWSTR cur = cursorKind_ == 2 ? IDC_IBEAM : (cursorKind_ == 1 ? IDC_HAND : IDC_ARROW);
+                SetCursor(LoadCursorW(nullptr, cur));
+                return TRUE;
+            }
+            if (ht == HTMINBUTTON || ht == HTMAXBUTTON || ht == HTCLOSE) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            if (ht == HTCAPTION) {
+                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                return TRUE;
+            }
         }
         break;
     case WM_GETMINMAXINFO: {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
         float s = gfx_.DpiScale();
-        RECT rc{ 0, 0, (LONG)std::lround(1040.0f * s), (LONG)std::lround(620.0f * s) };
-        DWORD style = hwnd_ ? (DWORD)GetWindowLongW(hwnd_, GWL_STYLE) : WS_OVERLAPPEDWINDOW;
-        DWORD exStyle = hwnd_ ? (DWORD)GetWindowLongW(hwnd_, GWL_EXSTYLE) : 0;
-        AdjustWindowRectEx(&rc, style, FALSE, exStyle);
-        LONG minW = rc.right - rc.left;
-        LONG minH = rc.bottom - rc.top;
+        LONG minW = (LONG)std::lround(1040.0f * s);
+        LONG minH = (LONG)std::lround(652.0f * s);
         // Clamp to current monitor work area so tiny displays never get an oversized window
         HMONITOR hMon = hwnd_ ? MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST) : nullptr;
         if (hMon) {
@@ -1501,13 +2912,30 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == TIMER_TOAST) {
             KillTimer(hwnd_, TIMER_TOAST);
-            D2D1_RECT_F oldRect = toastRect_;
-            toastMsg_.clear();
-            toastRect_ = {};
-            InvalidateDipRect(oldRect);
+            if (!toastMsg_.empty()) {
+                toastExiting_ = true;
+                toastAnim_.Start(toastAnim_.value, 0.0f, 0.18f, EaseKind::ModalExit, AnimationsEnabled());
+                if (toastAnim_.active) {
+                    StartAnimTimer();
+                } else {
+                    D2D1_RECT_F oldRect = toastRect_;
+                    oldRect.top -= 12.0f; oldRect.bottom += 12.0f;
+                    toastMsg_.clear();
+                    toastExiting_ = false;
+                    toastRect_ = {};
+                    InvalidateDipRect(oldRect);
+                }
+            }
         } else if (wp == TIMER_INIT_SYNC) {
             KillTimer(hwnd_, TIMER_INIT_SYNC);
             StartBackgroundSync(false, false);
+        } else if (wp == TIMER_ANIM) {
+            OnAnimTimer();
+        } else if (wp == TIMER_BTN_CONFIRM) {
+            KillTimer(hwnd_, TIMER_BTN_CONFIRM);
+            btnFb_.BeginConfirmFadeOut(AnimationsEnabled());
+            if (btnFb_.HasActive()) StartAnimTimer();
+            else Invalidate();
         }
         return 0;
     case WM_APP_SYNC_DONE: {
@@ -1526,7 +2954,25 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_APP_UPDATE_DONE:
-        Invalidate();
+        if (!updateSpinActive_) {
+            updateRevealAnim_.Snap(1.0f);
+            Invalidate();
+        } else if (AnimationsEnabled()) {
+            StartAnimTimer();
+        }
+        return 0;
+    case WM_APP_DIAG_DONE:
+        {
+            std::lock_guard<std::mutex> lk(diagMtx_);
+            if (hasCachedDiag_) modalDiag_ = cachedDiag_;
+        }
+        if (modal_ == ModalType::DirAndGuide && !modalAnim_.active && !modalClosing_) {
+            Invalidate();
+        }
+        return 0;
+    case WM_APP_ANIM_TICK:
+        animTickPending_.store(false);
+        OnAnimTimer();
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(wp) != WA_INACTIVE && enableAsyncSync_ && !inNativeDialog_) {
@@ -1539,9 +2985,26 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == VK_ESCAPE) {
             if (dropdown_) { dropdown_.reset(); Invalidate(); }
             else if (modal_ != ModalType::None) CloseModal();
+        } else if (modal_ == ModalType::None && !dropdown_) {
+            float viewH = std::max(1.0f, winH_ - kTopBarH);
+            float maxScroll = std::max(0.0f, contentHeight_ - viewH);
+            if (maxScroll > 1.0f) {
+                float baseY = scrollAnim_.active ? scrollAnim_.target : scrollY_;
+                if (wp == VK_DOWN) ScrollToSmooth(baseY + 72.0f);
+                else if (wp == VK_UP) ScrollToSmooth(baseY - 72.0f);
+                else if (wp == VK_NEXT) ScrollToSmooth(baseY + std::max(144.0f, viewH * 0.82f));
+                else if (wp == VK_PRIOR) ScrollToSmooth(baseY - std::max(144.0f, viewH * 0.82f));
+                else if (wp == VK_HOME) ScrollToSmooth(0.0f);
+                else if (wp == VK_END) ScrollToSmooth(maxScroll);
+            }
         }
         return 0;
     case WM_MOUSEMOVE: {
+        if (ncHoverBtn_ != 0 || ncPressedBtn_ != 0) {
+            ncHoverBtn_ = 0;
+            ncPressedBtn_ = 0;
+            InvalidateDipRect(D2D1::RectF(winW_ - 142.0f, 0.0f, winW_, kTitleBarH));
+        }
         if (!trackingLeave_) {
             TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd_, 0 };
             TrackMouseEvent(&tme);
@@ -1555,7 +3018,11 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
             float viewH = std::max(1.0f, winH_ - kTopBarH);
             float maxScroll = std::max(0.0f, contentHeight_ - viewH);
             float trackSpan = std::max(1.0f, (mainScrollTrack_.bottom - mainScrollTrack_.top) - (mainScrollThumb_.bottom - mainScrollThumb_.top));
-            scrollY_ = std::clamp(mainScrollStart_ + ((y - mainScrollDragY_) / trackSpan) * maxScroll, 0.0f, maxScroll);
+            float raw = std::clamp(mainScrollStart_ + ((y - mainScrollDragY_) / trackSpan) * maxScroll, 0.0f, maxScroll);
+            float s = gfx_.DpiScale();
+            scrollY_ = std::round(raw * s) / s;
+            scrollAnim_.Snap(scrollY_);
+            UpdateBackToTopVisibility();
             Invalidate();
             return 0;
         }
@@ -1595,22 +3062,40 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         bool tipChanged = (newTip != hoverTip_);
         bool hovChanged = (newHover != hoverId_);
         if (tipChanged) {
+            prevHoverId_ = hoverId_;
+            prevHoverRect_ = hoverRect_;
             hoverId_ = newHover;
             hoverRect_ = newRect;
             hoverTip_ = newTip;
+            if (hovChanged) {
+                hoverAnim_.Start(0.0f, 1.0f, 0.16f, EaseKind::OutExpo, AnimationsEnabled());
+                if (hoverAnim_.active) StartAnimTimer();
+            }
             Invalidate();
         } else {
             if (chartChanged) {
+                D2D1_RECT_F oldTip = chartTipRect_;
+                D2D1_RECT_F newTip = ComputeChartTooltipRect(winW_, winH_);
+                chartTipRect_ = newTip;
                 InvalidateDipRect(trendChart_.LastBounds());
-                InvalidateDipRect(chartTipRect_);
-                if (!trendChart_.HasHover()) chartTipRect_ = {};
+                if (oldTip.right > oldTip.left) {
+                    oldTip.top -= 2.0f; oldTip.bottom += 6.0f;
+                    InvalidateDipRect(oldTip);
+                }
+                if (newTip.right > newTip.left) {
+                    newTip.top -= 2.0f; newTip.bottom += 6.0f;
+                    InvalidateDipRect(newTip);
+                }
             }
             if (hovChanged) {
-                D2D1_RECT_F oldRect = hoverRect_;
+                prevHoverId_ = hoverId_;
+                prevHoverRect_ = hoverRect_;
                 hoverId_ = newHover;
                 hoverRect_ = newRect;
-                InvalidateDipRect(oldRect);
-                InvalidateDipRect(newRect);
+                hoverAnim_.Start(0.0f, 1.0f, 0.16f, EaseKind::OutExpo, AnimationsEnabled());
+                if (hoverAnim_.active) StartAnimTimer();
+                InvalidateDipRect(prevHoverRect_);
+                InvalidateDipRect(hoverRect_);
             }
         }
         return 0;
@@ -1618,7 +3103,15 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSELEAVE:
         trackingLeave_ = false;
         cursorKind_ = 0;
+        if (!pressedId_.empty()) {
+            D2D1_RECT_F pr = pressedRect_;
+            pressedId_.clear();
+            pressedRect_ = {};
+            InvalidateDipRect(pr);
+        }
         if (!hoverTip_.empty()) {
+            prevHoverId_ = hoverId_;
+            prevHoverRect_ = hoverRect_;
             hoverId_.clear();
             hoverRect_ = {};
             hoverTip_.clear();
@@ -1632,10 +3125,13 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
                 chartTipRect_ = {};
             }
             if (!hoverId_.empty()) {
-                D2D1_RECT_F oldRect = hoverRect_;
+                prevHoverId_ = hoverId_;
+                prevHoverRect_ = hoverRect_;
                 hoverId_.clear();
                 hoverRect_ = {};
-                InvalidateDipRect(oldRect);
+                hoverAnim_.Start(0.0f, 1.0f, 0.16f, EaseKind::OutExpo, AnimationsEnabled());
+                if (hoverAnim_.active) StartAnimTimer();
+                InvalidateDipRect(prevHoverRect_);
             }
         }
         return 0;
@@ -1652,20 +3148,31 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
-        // Hit zones (overlay priority)
+        // Hit zones (overlay priority) — tactile pressed feedback on mouse-down, invoke on release
         bool hasOverlay = dropdown_.has_value() || modal_ != ModalType::None;
         for (int i = (int)hits_.size() - 1; i >= 0; i--) {
             if (hasOverlay && !hits_[(size_t)i].is_overlay) continue;
             if (PtInRectF(hits_[(size_t)i].rect, x, y)) {
-                auto cb = hits_[(size_t)i].on_click;
-                if (cb) cb();
+                if (hits_[(size_t)i].on_click) {
+                    pressedId_ = hits_[(size_t)i].id;
+                    pressedRect_ = hits_[(size_t)i].rect;
+                    btnFb_.OnPressDown(pressedId_, pressedRect_, AnimationsEnabled());
+                    if (btnFb_.HasActive()) StartAnimTimer();
+                    InvalidateDipRect(pressedRect_);
+                    SetCapture(hwnd_);
+                }
                 return 0;
             }
         }
 
         if (dropdown_) {
             dropdown_.reset();
+            ddOpenAnim_.Snap(0.0f);
             Invalidate();
+            return 0;
+        }
+        if (modal_ != ModalType::None) {
+            // Prevent accidental dismiss when clicking outside modal card — user must click × / 取消 / 关闭 / Esc
             return 0;
         }
 
@@ -1684,7 +3191,9 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
-    case WM_LBUTTONUP:
+    case WM_LBUTTONUP: {
+        float x = (float)GET_X_LPARAM(lp) / gfx_.DpiScale();
+        float y = (float)GET_Y_LPARAM(lp) / gfx_.DpiScale();
         if (draggingMainScroll_) {
             draggingMainScroll_ = false;
             ReleaseCapture();
@@ -1693,6 +3202,38 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
             ReleaseCapture();
             Invalidate();
         }
+        if (!pressedId_.empty()) {
+            std::string pid = pressedId_;
+            D2D1_RECT_F pr = pressedRect_;
+            pressedId_.clear();
+            pressedRect_ = {};
+            btnFb_.OnPressRelease(AnimationsEnabled());
+            if (btnFb_.HasActive()) StartAnimTimer();
+            if (GetCapture() == hwnd_) ReleaseCapture();
+            InvalidateDipRect(pr);
+            bool hasOverlay = dropdown_.has_value() || modal_ != ModalType::None;
+            for (int i = (int)hits_.size() - 1; i >= 0; i--) {
+                if (hasOverlay && !hits_[(size_t)i].is_overlay) continue;
+                if (hits_[(size_t)i].id == pid && PtInRectF(hits_[(size_t)i].rect, x, y)) {
+                    lastClickRect_ = hits_[(size_t)i].rect;
+                    auto cb = hits_[(size_t)i].on_click;
+                    if (cb) cb();
+                    break;
+                }
+            }
+        }
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        if (!pressedId_.empty()) {
+            D2D1_RECT_F pr = pressedRect_;
+            pressedId_.clear();
+            pressedRect_ = {};
+            btnFb_.OnPressRelease(AnimationsEnabled());
+            if (btnFb_.HasActive()) StartAnimTimer();
+            InvalidateDipRect(pr);
+        }
+        draggingMainScroll_ = false;
         return 0;
     case WM_RBUTTONUP: {
         if (modal_ != ModalType::None || dropdown_) return 0;
@@ -1717,8 +3258,16 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
 
         if (dropdown_) {
             float maxS = std::max(0.0f, (float)dropdown_->options.size() * 32.0f + 8.0f - 300.0f);
-            dropdown_->scroll_y = std::clamp(dropdown_->scroll_y - (delta > 0 ? 48.0f : -48.0f), 0.0f, maxS);
-            Invalidate();
+            float baseS = ddScrollAnim_.active ? ddScrollAnim_.target : dropdown_->scroll_y;
+            float nextS = std::clamp(baseS - (delta > 0 ? 52.0f : -52.0f), 0.0f, maxS);
+            if (!ddScrollAnim_.initialized) ddScrollAnim_.Snap(dropdown_->scroll_y);
+            ddScrollAnim_.SetTarget(nextS, AnimationsEnabled());
+            if (ddScrollAnim_.active) {
+                StartAnimTimer();
+            } else {
+                dropdown_->scroll_y = nextS;
+                InvalidateDipRect(dropdownPopupRect_);
+            }
             return 0;
         }
         if (modal_ != ModalType::None) return 0;
@@ -1728,16 +3277,17 @@ LRESULT AppWindow::WndProc(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
 
-        float viewH = std::max(1.0f, winH_ - kTopBarH);
-        float maxScroll = std::max(0.0f, contentHeight_ - viewH);
-        float next = std::clamp(scrollY_ - (delta > 0 ? 72.0f : -72.0f), 0.0f, maxScroll);
-        if (std::fabs(next - scrollY_) > 0.5f) {
-            scrollY_ = next;
-            Invalidate();
-        }
+        float baseY = scrollAnim_.active ? scrollAnim_.target : scrollY_;
+        float step = (delta > 0 ? 100.0f : -100.0f);
+        ScrollToSmooth(baseY - step);
         return 0;
     }
     case WM_DESTROY:
+        ShutdownVsyncThread();
+        ReleaseThemeRippleBuffers();
+        ReleaseTabPushBuffers();
+        ReleaseModalSnapshot();
+        ReleaseFabBgBuffer();
         DestroyModalEditControls();
         PostQuitMessage(0);
         return 0;

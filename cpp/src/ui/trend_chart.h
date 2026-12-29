@@ -2,6 +2,7 @@
 #include "../core/types.h"
 #include "../gfx/d2d_engine.h"
 #include "../gfx/theme.h"
+#include <algorithm>
 #include <vector>
 
 namespace cs2log {
@@ -15,6 +16,8 @@ public:
 
     void SetData(const std::vector<MatchRecord>& items, const std::vector<Milestone>& milestones);
     void SetBarMode(bool isBar);
+    // sec < 0 means settled (full static render); otherwise elapsed seconds of spring wave
+    void SetEnterElapsed(float sec, float totalDur = 0.72f) { enterElapsed_ = sec; enterDuration_ = totalDur; }
 
     void Render(D2DEngine& gfx, const Palette& pal, D2D1_RECT_F bounds);
 
@@ -61,6 +64,8 @@ private:
     D2D1_RECT_F scrollTrack_{};
     D2D1_RECT_F scrollThumb_{};
     bool hasScroll_ = false;
+    float enterElapsed_ = -1.0f;
+    float enterDuration_ = 0.72f;
 };
 
 } // namespace cs2log

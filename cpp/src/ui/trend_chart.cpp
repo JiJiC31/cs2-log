@@ -1,4 +1,5 @@
 #include "trend_chart.h"
+#include "motion.h"
 #include "../core/store.h"
 #include <algorithm>
 #include <cmath>
@@ -16,7 +17,7 @@ bool RectsIntersect(D2D1_RECT_F a, D2D1_RECT_F b) {
     return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
-D2D1_COLOR_F WithAlpha(D2D1_COLOR_F c, float a) {
+D2D1_COLOR_F SetAlpha(D2D1_COLOR_F c, float a) {
     c.a = a;
     return c;
 }
@@ -148,6 +149,14 @@ void TrendChart::RenderLine(D2DEngine& gfx, const Palette& pal, D2D1_RECT_F b) {
         }
     };
 
+    // Line series smooth S-curve left-to-right sweep reveal when entering trends
+    bool sweepingLine = (enterElapsed_ >= 0.0f && enterElapsed_ < enterDuration_);
+    if (sweepingLine) {
+        float u = std::clamp(enterElapsed_ / std::max(0.05f, enterDuration_ * 0.82f), 0.0f, 1.0f);
+        float ease = EvalCubicBezier(0.28f, 0.0f, 0.14f, 1.0f, u);
+        gfx.PushClip(D2D1::RectF(left - 4.0f, top - 8.0f, left + cw * ease + 4.0f, top + ch + 8.0f));
+    }
+
     if (show_avg) drawSeries(pal.accent, [](const MatchRecord& d) { return d.avg_fps; });
     if (show_p1) drawSeries(pal.blue, [](const MatchRecord& d) { return d.p1_fps; });
     if (show_p01) drawSeries(pal.ok, [](const MatchRecord& d) { return d.p01_fps_est.value_or(0.0); });
@@ -163,6 +172,8 @@ void TrendChart::RenderLine(D2DEngine& gfx, const Palette& pal, D2D1_RECT_F b) {
             }
         }
     }
+
+    if (sweepingLine) gfx.PopClip();
 
     if (hoveredIdx_ >= 0 && hoveredIdx_ < (int)count) {
         const auto& d = items_[(size_t)hoveredIdx_];
@@ -249,9 +260,22 @@ void TrendChart::RenderBar(D2DEngine& gfx, const Palette& pal, D2D1_RECT_F b) {
     D2D1_COLOR_F hoverBand = pal.is_light ? Rgba(0x111827, 0.055f) : Rgba(0xFFFFFF, 0.06f);
     float lastLblRight = -1e9f;
 
+    // Count visible slots for crisp left-to-right staggered X-axis bar rise wave
+    int visCount = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (slotLefts[i] + slotW >= left - 4.0f && slotLefts[i] <= right + 4.0f) visCount++;
+    }
+    int visOrdinal = 0;
+
+    bool animWave = (enterElapsed_ >= 0.0f && enterElapsed_ < enterDuration_);
     for (size_t i = 0; i < count; i++) {
         float sl = slotLefts[i];
         if (sl + slotW < left - 4.0f || sl > right + 4.0f) continue;
+
+        float groupDelay = (animWave && visCount > 1)
+            ? (0.22f * (float)visOrdinal / (float)(visCount - 1))
+            : 0.0f;
+        visOrdinal++;
 
         const auto& d = items_[i];
         bool isHover = (hoveredIdx_ == (int)i);
@@ -272,19 +296,36 @@ void TrendChart::RenderBar(D2DEngine& gfx, const Palette& pal, D2D1_RECT_F b) {
             else { if (!show_p01) continue; val = d.p01_fps_est.value_or(0.0); baseCol = pal.ok; }
 
             float bx = gx + bi * (barW + barGap);
+            float barScale = 1.0f;
+            if (animWave) {
+                float localT = enterElapsed_ - groupDelay - (float)bi * 0.022f;
+                // Underdamped spring (omega=14.5, zeta=0.74): smooth v(0)=0 rise from X-axis + ~3% soft cushion
+                barScale = EvalUnitSpring(localT, 14.5f, 0.74f);
+            }
             bi++;
             if (val <= 0.0) continue;
 
-            float topY = std::round(YOf(val, 0.0, yRange, top, ch));
-            float bh = std::max(2.0f, baseY - topY);
-            D2D1_COLOR_F fill = isHover ? baseCol : WithAlpha(baseCol, isDim ? dimAlpha : normAlpha);
-            gfx.FillTopRoundRect(D2D1::RectF(bx, topY, bx + barW, topY + bh), std::min(2.5f, barW * 0.25f), fill);
+            float fullTopY = std::round(YOf(val, 0.0, yRange, top, ch));
+            float fullH = std::max(2.0f, baseY - fullTopY);
+            float curH = std::max(0.0f, fullH * barScale);
+            float topY = std::max(top - 12.0f, baseY - curH);
+            if (curH >= 1.0f) {
+                D2D1_COLOR_F fill = isHover ? baseCol : SetAlpha(baseCol, isDim ? dimAlpha : normAlpha);
+                gfx.FillTopRoundRect(D2D1::RectF(bx, topY, bx + barW, baseY), std::min(2.5f, barW * 0.25f), fill);
+            }
 
-            if (showLabels) {
+            if (showLabels && barScale > 0.62f) {
+                float lblAlpha = std::clamp((barScale - 0.62f) / 0.36f, 0.0f, 1.0f);
                 std::string numTxt = std::to_string((int)std::llround(val));
                 float fs = barW >= 20.0f ? 10.5f : 9.5f;
+                D2D1_COLOR_F targetCol = isHover ? pal.text : pal.text_sec;
+                D2D1_COLOR_F drawCol = (lblAlpha < 0.99f)
+                    ? D2D1::ColorF(pal.bg.r + (targetCol.r - pal.bg.r) * lblAlpha,
+                                   pal.bg.g + (targetCol.g - pal.bg.g) * lblAlpha,
+                                   pal.bg.b + (targetCol.b - pal.bg.b) * lblAlpha, 1.0f)
+                    : targetCol;
                 gfx.DrawTextStr(numTxt, D2D1::RectF(bx - 5.0f, std::max(top - 16.0f, topY - 16.0f), bx + barW + 5.0f, topY - 1.0f),
-                                fs, 400, isHover ? pal.text : pal.text_sec, TextAlign::Center, VAlign::Bottom, false, false, false);
+                                fs, 400, drawCol, TextAlign::Center, VAlign::Bottom, false, false, false);
             }
         }
 
@@ -309,7 +350,7 @@ void TrendChart::RenderBar(D2DEngine& gfx, const Palette& pal, D2D1_RECT_F b) {
         float thumbX = left + (barMaxScrollX_ > 0.0f ? (barScrollX_ / barMaxScrollX_) * (cw - thumbW) : 0.0f);
         scrollThumb_ = D2D1::RectF(thumbX, trackY, thumbX + thumbW, trackY + trackH);
         gfx.FillRoundRect(scrollTrack_, 2.0f, pal.is_light ? Rgba(0x111827, 0.09f) : Rgba(0xFFFFFF, 0.09f));
-        gfx.FillRoundRect(scrollThumb_, 2.0f, WithAlpha(pal.scroll_thumb, 0.85f));
+        gfx.FillRoundRect(scrollThumb_, 2.0f, SetAlpha(pal.scroll_thumb, 0.85f));
     }
 }
 

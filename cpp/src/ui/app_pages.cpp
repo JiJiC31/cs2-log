@@ -76,18 +76,25 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
         if (nx + 52.0f < maxRight) {
             if (nx + nw > maxRight) nw = maxRight - nx;
             D2D1_RECT_F nr = D2D1::RectF(nx, y + 34.0f, nx + nw, y + 56.0f);
-            bool hov = IsHovered("btn_match_note");
-            if (hasUser || !effNote.empty() || hov) {
-                gfx.FillRoundRect(nr, 4.0f, hov ? p.surface_hover : p.surface);
-                gfx.StrokeRoundRect(nr, 4.0f, hov ? p.border_strong : p.border);
+            float nh = ButtonHoverProgress("btn_match_note");
+            float np = btnFb_.PressProgress("btn_match_note");
+            D2D1_RECT_F drawNr = nr;
+            if (np > 0.005f) {
+                drawNr.top += 0.5f * np;
+                drawNr.bottom += 0.5f * np;
             }
-            D2D1_COLOR_F nc = hasUser ? p.text : (hov ? p.text : p.text_muted);
-            gfx.DrawTextStr(noteLbl, D2D1::RectF(nr.left + 4.0f, nr.top, nr.right - 4.0f, nr.bottom), 13.0f, 400, nc, TextAlign::Center);
-            MatchRecord copyM = m;
+            if (hasUser || !effNote.empty() || nh > 0.01f) {
+                float vis = (hasUser || !effNote.empty()) ? 1.0f : nh;
+                gfx.FillRoundRect(drawNr, 4.0f, WithAlpha(LerpColor(p.surface, p.surface_hover, nh), vis));
+                gfx.StrokeRoundRect(drawNr, 4.0f, WithAlpha(LerpColor(p.border, p.border_strong, nh), vis));
+            }
+            D2D1_COLOR_F nc = hasUser ? p.text : LerpColor(p.text_muted, p.text, nh);
+            gfx.DrawTextStr(noteLbl, D2D1::RectF(drawNr.left + 4.0f, drawNr.top, drawNr.right - 4.0f, drawNr.bottom), 13.0f, 400, nc, TextAlign::Center);
+            int mid = m.id;
             std::string tip = hasUser ? ("备注：" + m.user_note + "（点击编辑或清空）")
                             : (!effNote.empty() ? ("日志自动识别：" + effNote + "（点击自定义备注）")
                                                 : "给这局加备注（如死斗、回防、开录屏等）");
-            RegisterHit(nr, "btn_match_note", [this, copyM]() { OpenMatchNoteModal(copyM); }, tip);
+            RegisterHit(nr, "btn_match_note", [this, mid]() { OpenMatchNoteModalById(mid); }, tip);
         }
     }
     y += 66.0f;
@@ -196,42 +203,57 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
     // Pro Action Bar
     D2D1_RECT_F rProBtn = D2D1::RectF(x0, y, x0 + 128.0f, y + 32.0f);
     {
-        bool hov = IsHovered("btn_pro_toggle");
-        gfx.FillRoundRect(rProBtn, 6.0f, hov ? p.surface_hover : p.surface);
-        gfx.StrokeRoundRect(rProBtn, 6.0f, hov ? p.border_strong : p.border);
+        float ht = ButtonHoverProgress("btn_pro_toggle");
+        float pt = btnFb_.PressProgress("btn_pro_toggle");
+        D2D1_RECT_F drawR = rProBtn;
+        if (pt > 0.005f) {
+            drawR.left += 1.0f * pt; drawR.right -= 1.0f * pt;
+            drawR.top += 0.9f * pt;  drawR.bottom += 0.1f * pt;
+        }
+        D2D1_COLOR_F bg = LerpColor(p.surface, p.surface_hover, ht);
+        if (pt > 0.01f) bg = LerpColor(bg, p.seg_track, 0.35f * std::min(1.0f, pt));
+        gfx.FillRoundRect(drawR, 6.0f, bg);
+        gfx.StrokeRoundRect(drawR, 6.0f, LerpColor(p.border, p.border_strong, std::max(ht, std::min(1.0f, pt))));
         const char* lbl = proExpanded_ ? "收起专业明细" : "展开专业明细";
         float tw = gfx.MeasureTextWidth(lbl, 13.0f, 400);
         float groupW = tw + 14.0f;
-        float gx = rProBtn.left + (128.0f - groupW) * 0.5f;
-        gfx.DrawTextStr(lbl, D2D1::RectF(gx, rProBtn.top, gx + tw + 2.0f, rProBtn.bottom), 13.0f, 400, hov ? p.text : p.text_sec);
-        float cx = gx + tw + 10.0f, cy = (rProBtn.top + rProBtn.bottom) * 0.5f;
-        D2D1_COLOR_F cc = hov ? p.text : p.text_sec;
-        if (proExpanded_) {
-            gfx.DrawLine(cx - 3.5f, cy + 1.5f, cx, cy - 2.0f, cc, 1.4f);
-            gfx.DrawLine(cx, cy - 2.0f, cx + 3.5f, cy + 1.5f, cc, 1.4f);
-        } else {
-            gfx.DrawLine(cx - 3.5f, cy - 1.5f, cx, cy + 2.0f, cc, 1.4f);
-            gfx.DrawLine(cx, cy + 2.0f, cx + 3.5f, cy - 1.5f, cc, 1.4f);
-        }
+        float gx = drawR.left + ((drawR.right - drawR.left) - groupW) * 0.5f;
+        D2D1_COLOR_F cc = LerpColor(p.text_sec, p.text, std::max(ht, std::min(1.0f, pt)));
+        gfx.DrawTextStr(lbl, D2D1::RectF(gx, drawR.top, gx + tw + 2.0f, drawR.bottom), 13.0f, 400, cc);
+        float cx = gx + tw + 10.0f, cy = (drawR.top + drawR.bottom) * 0.5f;
+        float proFlip = std::clamp(proAnim_.initialized ? proAnim_.value : (proExpanded_ ? 1.0f : 0.0f), 0.0f, 1.0f);
+        float cdy = 1.75f * (1.0f - 2.0f * proFlip);
+        gfx.DrawLine(cx - 3.5f, cy - cdy, cx, cy + cdy, cc, 1.4f);
+        gfx.DrawLine(cx, cy + cdy, cx + 3.5f, cy - cdy, cc, 1.4f);
         RegisterHit(rProBtn, "btn_pro_toggle", [this]() { SetProExpanded(!proExpanded_); });
     }
-    DrawButton(gfx, p, D2D1::RectF(x0 + 138.0f, y, x0 + 250.0f, y + 32.0f), "btn_copy_txt", "复制文字战报", false, [this]() {
+    D2D1_RECT_F rCopyTxt = D2D1::RectF(x0 + 138.0f, y, x0 + 250.0f, y + 32.0f);
+    DrawButton(gfx, p, rCopyTxt, "btn_copy_txt", "复制文字战报", false, [this, rCopyTxt]() {
         if (currentMatch_) {
             CopyToClipboard(MatchPresentation::BuildShortTextSummary(*currentMatch_, &core_.hardware));
+            TriggerButtonConfirm("btn_copy_txt", "已复制", rCopyTxt);
             ShowToast("已复制文字战报");
         }
     }, "复制简洁的 3–4 行纯文本战报");
-    DrawButton(gfx, p, D2D1::RectF(x0 + 260.0f, y, x0 + 376.0f, y + 32.0f), "btn_copy_ai", "复制给 AI 分析", false, [this]() {
+    D2D1_RECT_F rCopyAi = D2D1::RectF(x0 + 260.0f, y, x0 + 376.0f, y + 32.0f);
+    DrawButton(gfx, p, rCopyAi, "btn_copy_ai", "复制给 AI 分析", false, [this, rCopyAi]() {
         if (currentMatch_) {
             AiPromptContext ctx = core_.BuildAiPromptContext(*currentMatch_);
             CopyToClipboard(MatchPresentation::BuildAiPrompt(*currentMatch_, &core_.hardware, &ctx));
+            TriggerButtonConfirm("btn_copy_ai", "已复制", rCopyAi);
             ShowToast("已复制 AI 分析提示词");
         }
     }, "复制本局完整性能、同图基线与排障协议给 AI 分析");
     y += 48.0f;
 
-    // Collapsible Pro Details
-    if (proExpanded_) {
+    // Collapsible Pro Details with organic spring drawer unfold & staggered VProf bars
+    float proProg = proAnim_.initialized ? proAnim_.value : (proExpanded_ ? 1.0f : 0.0f);
+    if (proProg > 0.004f) {
+        float proStartY = y;
+        bool clippingPro = (proAnim_.active || proProg < 0.996f);
+        if (clippingPro) {
+            gfx.PushClip(D2D1::RectF(x0 - 4.0f, proStartY, x0 + cw + 4.0f, proStartY + std::max(1.0f, proFullHeight_ * proProg)));
+        }
         gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
         y += 20.0f;
         float gutter = 44.0f;
@@ -288,9 +310,16 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
             gfx.DrawTextStr(MatchPresentation::FmtNum(v, 2) + " ms", D2D1::RectF(x0 + leftW - 90.0f, ly, x0 + leftW, ly + 18.0f),
                             13.0f, 400, isBadPres ? p.bad : p.text, TextAlign::Right);
             float frac = (float)std::clamp(v / maxV, 0.01, 1.0);
+            float barScale = 1.0f;
+            if (proExpanded_ && proElapsed_ >= 0.0f) {
+                barScale = EvalUnitSpring(proElapsed_ - (float)i * 0.026f, 14.0f, 0.78f);
+            }
             D2D1_RECT_F tr = D2D1::RectF(x0, ly + 22.0f, x0 + leftW, ly + 28.0f);
             gfx.FillRoundRect(tr, 3.0f, p.track_bg);
-            gfx.FillRoundRect(D2D1::RectF(x0, ly + 22.0f, x0 + leftW * frac, ly + 28.0f), 3.0f, isBadPres ? p.bad : p.blue);
+            if (barScale > 0.01f) {
+                float bw = std::min(leftW, leftW * frac * barScale);
+                gfx.FillRoundRect(D2D1::RectF(x0, ly + 22.0f, x0 + bw, ly + 28.0f), 3.0f, isBadPres ? p.bad : p.blue);
+            }
             ly += 38.0f;
         }
 
@@ -350,16 +379,43 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
             gfx.DrawLine(ix, std::round(iy + 46.0f) + 0.5f, ix + halfW, std::round(iy + 46.0f) + 0.5f, p.border_hair, 1.0f);
         }
         ry += 4 * 52.0f + 12.0f;
-        y = std::max(ly, ry) + 14.0f;
+        float fullEndY = std::max(ly, ry) + 14.0f;
+        proFullHeight_ = std::max(120.0f, fullEndY - proStartY);
+        if (clippingPro) {
+            gfx.PopClip();
+            y = proStartY + proFullHeight_ * proProg;
+        } else {
+            y = fullEndY;
+        }
     }
 
     // Recent Matches Table
     gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
     y += 14.0f;
     gfx.DrawTextStr("最近对局", D2D1::RectF(x0, y, x0 + 160.0f, y + 30.0f), 17.0f, 700, p.text);
-    DrawButton(gfx, p, D2D1::RectF(x0 + cw - 96.0f, y, x0 + cw, y + 30.0f), "btn_all_matches", "查看全部 →", false, [this]() {
-        SwitchTab("matches");
-    });
+    // Navigation button with subtle directional → hover nudge + universal press spring
+    {
+        D2D1_RECT_F rAll = D2D1::RectF(x0 + cw - 96.0f, y, x0 + cw, y + 30.0f);
+        float ht = ButtonHoverProgress("btn_all_matches");
+        float pt = btnFb_.PressProgress("btn_all_matches");
+        D2D1_RECT_F drawR = rAll;
+        if (pt > 0.005f) {
+            drawR.left += 1.0f * pt; drawR.right -= 1.0f * pt;
+            drawR.top += 0.9f * pt;  drawR.bottom += 0.1f * pt;
+        }
+        D2D1_COLOR_F bg = LerpColor(p.surface, p.surface_hover, ht);
+        if (pt > 0.01f) bg = LerpColor(bg, p.seg_track, 0.35f * std::min(1.0f, pt));
+        D2D1_COLOR_F bd = LerpColor(p.border, p.border_strong, std::max(ht, std::min(1.0f, pt)));
+        D2D1_COLOR_F fg = LerpColor(p.text_sec, p.text, std::max(ht, std::min(1.0f, pt)));
+        gfx.FillRoundRect(drawR, 6.0f, bg);
+        gfx.StrokeRoundRect(drawR, 6.0f, bd);
+        float tw = gfx.MeasureTextWidth("查看全部", 13.0f, 400);
+        float ax = drawR.left + ((drawR.right - drawR.left) - (tw + 14.0f)) * 0.5f;
+        gfx.DrawTextStr("查看全部", D2D1::RectF(ax, drawR.top, ax + tw + 2.0f, drawR.bottom), 13.0f, 400, fg);
+        float arrowShift = 3.2f * ht;
+        gfx.DrawTextStr("→", D2D1::RectF(ax + tw + 2.0f + arrowShift, drawR.top, drawR.right - 2.0f, drawR.bottom), 13.0f, 400, fg);
+        RegisterHit(rAll, "btn_all_matches", [this]() { SwitchTab("matches"); });
+    }
     y += 38.0f;
 
     // Columns (10 columns: Time, Map, Mode/Source, Note, Duration, Avg, 1% Low, 0.1% Low, Ping/Loss, Status)
@@ -405,10 +461,11 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
         bool isSel = (rm.id == m.id);
         std::string rid = "rec_row_" + std::to_string(rm.id);
         std::string rNoteId = "rec_note_" + std::to_string(rm.id);
+        float rowHt = std::max(ButtonHoverProgress(rid), ButtonHoverProgress(rNoteId));
         bool rowHov = IsHovered(rid) || IsHovered(rNoteId);
         D2D1_RECT_F rr = D2D1::RectF(x0, y, x0 + cw, y + 36.0f);
         if (isSel) gfx.FillRect(rr, p.selected_row);
-        else if (rowHov) gfx.FillRect(rr, p.surface_hover);
+        else if (rowHt > 0.01f) gfx.FillRect(rr, LerpColor(p.bg, p.surface_hover, rowHt));
 
         auto st = MatchPresentation::GetShortStatus(rm);
         std::string effNote = MatchPresentation::EffectiveNote(rm);
@@ -446,13 +503,12 @@ void AppWindow::RenderReportPage(D2DEngine& gfx, const Palette& p, float x0, flo
             gfx.DrawTextStr(vals[c], D2D1::RectF(lx, y, colX[c] + colW[c], y + 36.0f), 13.0f, 400, col, alg[c]);
         }
         int mid = rm.id;
-        MatchRecord copyRm = rm;
         RegisterHit(rr, rid, [this, mid]() { LoadReportData(mid); Invalidate(); }, "", false,
-                    [this, copyRm]() { OpenMatchNoteModal(copyRm); });
+                    [this, mid]() { OpenMatchNoteModalById(mid); });
         D2D1_RECT_F nHit = D2D1::RectF(colX[3] + 2.0f, y + 4.0f, colX[3] + colW[3] - 4.0f, y + 32.0f);
         std::string nTip = !effNote.empty() ? ("备注：" + effNote + "（点击编辑）") : "点击给这局添加备注";
-        RegisterHit(nHit, rNoteId, [this, copyRm]() { OpenMatchNoteModal(copyRm); }, nTip, false,
-                    [this, copyRm]() { OpenMatchNoteModal(copyRm); });
+        RegisterHit(nHit, rNoteId, [this, mid]() { OpenMatchNoteModalById(mid); }, nTip, false,
+                    [this, mid]() { OpenMatchNoteModalById(mid); });
         y += 36.0f;
         gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border_hair, 1.0f);
     }
@@ -515,12 +571,18 @@ void AppWindow::RenderTrendsPage(D2DEngine& gfx, const Palette& p, float x0, flo
         lx -= itemW;
         D2D1_RECT_F hr = D2D1::RectF(lx, y + 14.0f, lx + itemW, y + 42.0f);
         D2D1_RECT_F sw = D2D1::RectF(lx, y + 23.0f, lx + 10.0f, y + 33.0f);
+        float lht = ButtonHoverProgress(legs[i].id);
         if (*legs[i].flag) gfx.FillRoundRect(sw, 2.5f, legs[i].col);
         else gfx.StrokeRoundRect(sw, 2.5f, legs[i].col, 1.5f);
+        D2D1_COLOR_F lfg = *legs[i].flag ? LerpColor(p.text_sec, p.text, lht) : LerpColor(p.text_muted, p.text_sec, lht);
         gfx.DrawTextStr(legs[i].lbl, D2D1::RectF(lx + 16.0f, y + 14.0f, lx + itemW + 4.0f, y + 42.0f),
-                        13.0f, 400, *legs[i].flag ? p.text_sec : p.text_muted);
+                        13.0f, 400, lfg);
         bool* flagPtr = legs[i].flag;
-        RegisterHit(hr, legs[i].id, [this, flagPtr]() { *flagPtr = !(*flagPtr); Invalidate(); }, legs[i].tip);
+        RegisterHit(hr, legs[i].id, [this, flagPtr]() {
+            *flagPtr = !(*flagPtr);
+            TriggerChartEnterAnim();
+            Invalidate();
+        }, legs[i].tip);
         lx -= 16.0f;
     }
 
@@ -690,28 +752,71 @@ void AppWindow::RenderTrendsPage(D2DEngine& gfx, const Palette& p, float x0, flo
 
 // ---------------- Tab 3: Matches (对局) Page ----------------
 void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, float cw, float& y) {
+    // Row 1: Filter toolbar (Map x Type x Duration x Note x AnomalyOnly) — fits cleanly at Min 1040px & 1180px
     float fx = x0;
-    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 168.0f, y + 32.0f), "m_map", mMapOpts_, mMap_, [this](const std::string& v) {
-        mMap_ = v; SyncMatchFilters("map"); LoadMatchesData();
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 154.0f, y + 32.0f), "m_map", mMapOpts_, mMap_, [this](const std::string& v) {
+        mMap_ = v; SyncMatchFilters("map"); LoadMatchesData(); ScrollTo(0.0f);
     });
-    fx += 176.0f;
-    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 118.0f, y + 32.0f), "m_mode", mModeOpts_, mMode_, [this](const std::string& v) {
-        mMode_ = v; SyncMatchFilters("mode"); LoadMatchesData();
+    fx += 162.0f;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 112.0f, y + 32.0f), "m_mode", mModeOpts_, mMode_, [this](const std::string& v) {
+        mMode_ = v; SyncMatchFilters("mode"); LoadMatchesData(); ScrollTo(0.0f);
     });
-    fx += 126.0f;
-    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 160.0f, y + 32.0f), "m_dur", mDurationOpts_, mDuration_, [this](const std::string& v) {
-        mDuration_ = v; SyncMatchFilters("duration"); LoadMatchesData();
+    fx += 120.0f;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 148.0f, y + 32.0f), "m_dur", mDurationOpts_, mDuration_, [this](const std::string& v) {
+        mDuration_ = v; SyncMatchFilters("duration"); LoadMatchesData(); ScrollTo(0.0f);
     });
-    fx += 172.0f;
+    fx += 156.0f;
+    DrawDropdownBtn(gfx, p, D2D1::RectF(fx, y, fx + 136.0f, y + 32.0f), "m_note", mNoteOpts_, mNote_, [this](const std::string& v) {
+        mNote_ = v; LoadMatchesData(); ScrollTo(0.0f);
+    });
+    fx += 144.0f;
     DrawCheckbox(gfx, p, fx, y, "m_anom", "只看异常局", mAnomalyOnly_, [this]() {
-        mAnomalyOnly_ = !mAnomalyOnly_; SyncMatchFilters("flag"); LoadMatchesData(); Invalidate();
+        mAnomalyOnly_ = !mAnomalyOnly_; SyncMatchFilters("flag"); LoadMatchesData(); ScrollTo(0.0f);
     });
-    gfx.DrawTextStr("共 " + std::to_string(allMatches_.size()) + " 局",
+    gfx.DrawTextStr("共 " + std::to_string(matchesSummary_.count) + " 局",
                     D2D1::RectF(x0 + cw - 120.0f, y, x0 + cw, y + 32.0f), 13.0f, 400, p.text_sec, TextAlign::Right);
-    y += 46.0f;
+    y += 42.0f;
+
+    // Row 2: Compact analytical summary strip for current filter set + 1-click Reset when filtered
+    bool hasActiveFilter = !mMap_.empty() || !mMode_.empty() || mDuration_ != "ge1m" || !mNote_.empty() || mAnomalyOnly_;
+    float sy = y;
+    float sx = x0 + 2.0f;
+    auto drawStatItem = [&](const std::string& lbl, const std::string& val, D2D1_COLOR_F valCol) {
+        float lw = std::ceil(gfx.MeasureTextWidth(lbl, 12.0f, 400));
+        gfx.DrawTextStr(lbl, D2D1::RectF(sx, sy, sx + lw + 4.0f, sy + 26.0f), 12.0f, 400, p.text_muted, TextAlign::Left);
+        sx += lw + 5.0f;
+        float vw = std::ceil(gfx.MeasureTextWidth(val, 12.5f, 600));
+        gfx.DrawTextStr(val, D2D1::RectF(sx, sy, sx + vw + 4.0f, sy + 26.0f), 12.5f, 600, valCol, TextAlign::Left);
+        sx += vw + 18.0f;
+    };
+    if (matchesSummary_.count > 0) {
+        drawStatItem("筛选均值", std::to_string((int)std::llround(matchesSummary_.avg_fps)) + " FPS", p.text);
+        drawStatItem("1% Low", std::to_string((int)std::llround(matchesSummary_.avg_p1)), p.text);
+        if (matchesSummary_.p01_count > 0) {
+            drawStatItem("0.1% Low ≈", std::to_string((int)std::llround(matchesSummary_.avg_p01)), p.text);
+        }
+        if (matchesSummary_.anomaly_count > 0) {
+            drawStatItem("异常", std::to_string(matchesSummary_.anomaly_count) + " 局", p.warn);
+        }
+    } else {
+        gfx.DrawTextStr("当前筛选条件下无匹配对局", D2D1::RectF(sx, sy, sx + 260.0f, sy + 26.0f), 12.5f, 400, p.text_muted, TextAlign::Left);
+    }
+    if (hasActiveFilter) {
+        float rw = 68.0f;
+        D2D1_RECT_F rr = D2D1::RectF(x0 + cw - rw, sy + 1.0f, x0 + cw, sy + 25.0f);
+        float rht = ButtonHoverProgress("m_reset_filters");
+        if (rht > 0.01f) {
+            gfx.FillRoundRect(rr, 4.0f, WithAlpha(p.surface_hover, rht));
+        }
+        gfx.DrawTextStr("重置筛选", rr, 12.5f, 500, LerpColor(p.text_sec, p.accent, rht), TextAlign::Center);
+        RegisterHit(rr, "m_reset_filters", [this]() {
+            mMap_.clear(); mMode_.clear(); mDuration_ = "ge1m"; mNote_.clear(); mAnomalyOnly_ = false;
+            SyncMatchFilters("none"); LoadMatchesData(); ScrollTo(0.0f);
+        }, "恢复默认筛选条件");
+    }
+    y += 34.0f;
 
     // Columns (11 columns: Time, Map, Type, Note, Duration, Avg, 1% Low, 0.1% Low, Gap, Ping/Loss, Status)
-    // Guaranteed to fit inside cw - 20 without ever overflowing off the right edge
     float innerW = std::max(320.0f, cw - 20.0f);
     float fixedSum = 92 + 68 + 68 + 60 + 62 + 86 + 54 + 96; // 586
     float colW[11];
@@ -741,24 +846,46 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
     const char* sKeys[11] = { "ended_at", "", "", "", "valid_sec", "avg_fps", "p1_fps", "p01_fps_est", "gap", "ping_p50", "" };
     TextAlign alg[11] = { TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Left, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Right, TextAlign::Left };
 
-    for (int i = 0; i < 11; i++) {
-        bool act = sKeys[i][0] != '\0' && matchSortField_ == sKeys[i];
-        std::string txt = act ? (std::string(hdrs[i]) + (matchSortDesc_ ? " ▾" : " ▴")) : hdrs[i];
-        float lx = colX[i] + (i == 10 ? 16.0f : (i == 3 ? 6.0f : 0.0f));
-        D2D1_RECT_F hr = D2D1::RectF(lx, y, colX[i] + colW[i], y + 30.0f);
-        gfx.DrawTextStr(txt, hr, 12.5f, act ? 700 : 400, act ? p.text : p.text_muted, alg[i]);
-        if (sKeys[i][0] != '\0') {
-            std::string sk = sKeys[i];
-            RegisterHit(hr, "sort_" + sk, [this, sk]() {
-                if (matchSortField_ == sk) matchSortDesc_ = !matchSortDesc_;
-                else { matchSortField_ = sk; matchSortDesc_ = (sk != "ping_p50"); }
-                SortMatchesCache();
-                Invalidate();
-            }, i == 7 ? MatchPresentation::P01TooltipText() : "");
+    // Reserve header slot in document flow (so contentHeight_ never shifts when sticky toggles!)
+    float hdrNaturalY = y;
+    bool isSticky = (!allMatches_.empty() && scrollY_ > kMatchesStickyTriggerY);
+    y += kMatchesStickyHdrH;
+
+    auto paintHeader = [&](float hy, bool sticky) {
+        if (sticky) {
+            gfx.FillRect(D2D1::RectF(0.0f, hy, winW_ - 14.0f, hy + kMatchesStickyHdrH), p.bg);
         }
+        for (int i = 0; i < 11; i++) {
+            bool sortable = (sKeys[i][0] != '\0');
+            bool act = sortable && matchSortField_ == sKeys[i];
+            std::string hid = sortable ? (std::string("sort_") + sKeys[i]) : "";
+            float hht = sortable ? ButtonHoverProgress(hid) : 0.0f;
+            std::string txt = act ? (std::string(hdrs[i]) + (matchSortDesc_ ? " ▾" : " ▴")) : hdrs[i];
+            float lx = colX[i] + (i == 10 ? 16.0f : (i == 3 ? 6.0f : 0.0f));
+            D2D1_RECT_F hr = D2D1::RectF(lx, hy + 1.0f, colX[i] + colW[i], hy + 31.0f);
+            if (sortable && hht > 0.01f) {
+                D2D1_RECT_F bgR = D2D1::RectF(hr.left - 3.0f, hy + 3.0f, hr.right + 3.0f, hy + 29.0f);
+                gfx.FillRoundRect(bgR, 4.0f, WithAlpha(p.surface_hover, hht * 0.8f));
+            }
+            D2D1_COLOR_F col = act ? p.text : LerpColor(p.text_muted, p.text, hht);
+            gfx.DrawTextStr(txt, hr, 12.5f, act ? 700 : 400, col, alg[i]);
+            if (sortable) {
+                std::string sk = sKeys[i];
+                RegisterHit(hr, hid, [this, sk]() {
+                    if (matchSortField_ == sk) matchSortDesc_ = !matchSortDesc_;
+                    else { matchSortField_ = sk; matchSortDesc_ = (sk != "ping_p50"); }
+                    SortMatchesCache();
+                    Invalidate();
+                }, i == 7 ? MatchPresentation::P01TooltipText() : "点击按此列排序");
+            }
+        }
+        gfx.DrawLine(x0, std::round(hy + kMatchesStickyHdrH - 1.0f) + 0.5f, x0 + cw,
+                     std::round(hy + kMatchesStickyHdrH - 1.0f) + 0.5f, p.border, 1.0f);
+    };
+
+    if (!isSticky) {
+        paintHeader(hdrNaturalY, false);
     }
-    y += 32.0f;
-    gfx.DrawLine(x0, std::round(y) + 0.5f, x0 + cw, std::round(y) + 0.5f, p.border, 1.0f);
 
     if (allMatches_.empty()) {
         gfx.DrawTextStr("无匹配对局", D2D1::RectF(x0 + 10.0f, y + 12.0f, x0 + 200.0f, y + 36.0f), 13.0f, 400, p.text_sec);
@@ -766,51 +893,79 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
         return;
     }
 
-    int showCount = std::min<int>(matchesDisplayLimit_, (int)allMatches_.size());
-    float viewTop = 54.0f - 60.0f, viewBot = winH_ + 60.0f;
+    // Virtualized row loop with lazy zero-churn MatchRowDisplay cache & zero per-frame MatchRecord copies
+    int showCount = std::min<int>(matchesDisplayLimit_, (int)matchOrder_.size());
+    float rowClipTop = isSticky ? (kTopBarH + kMatchesStickyHdrH) : kTopBarH;
+    float viewTop = rowClipTop - 36.0f;
+    float viewBot = winH_ + 36.0f;
+    int selMatchId = currentMatch_ ? currentMatch_->id : -1;
+
+    if (isSticky) {
+        gfx.PushClip(D2D1::RectF(0.0f, rowClipTop, winW_, winH_));
+    }
     for (int i = 0; i < showCount; i++) {
         D2D1_RECT_F rr = D2D1::RectF(x0, y, x0 + cw, y + 36.0f);
-        // Virtualized skip for off-screen rows (keeps 5000 rows rendering in <1ms!)
         if (rr.bottom >= viewTop && rr.top <= viewBot) {
-            const auto& m = allMatches_[(size_t)i];
-            std::string rid = "mrow_" + std::to_string(m.id);
-            std::string noteBtnId = "mnote_" + std::to_string(m.id);
-            bool rowHov = IsHovered(rid) || IsHovered(noteBtnId);
-            if (rowHov) gfx.FillRect(rr, p.surface_hover);
+            size_t idx = matchOrder_[(size_t)i];
+            const auto& m = allMatches_[idx];
+            auto& rc = matchRowCache_[idx];
+            if (!rc.formatted) {
+                rc.formatted = true;
+                rc.rid = "mrow_" + std::to_string(m.id);
+                rc.note_btn_id = "mnote_" + std::to_string(m.id);
+                std::optional<int> gap;
+                if (m.p1_fps > 0 && m.p01_fps_est) gap = std::max(0, (int)std::llround(m.p1_fps - *m.p01_fps_est));
+                rc.p01_sev = MatchPresentation::P01DropSeverity(m);
+                rc.gap_is_zero = (gap && *gap == 0);
+                std::string gapTxt = gap ? (*gap > 0 ? ("-" + std::to_string(*gap)) : "0") : "-";
+                std::string netStr = m.ping_p50 ? (std::to_string(*m.ping_p50) + "ms / " + MatchPresentation::FmtNum(std::max(m.dl_drop_pct.value_or(0.0), m.ul_drop_pct.value_or(0.0)), 1) + "%") : "-";
+                auto st = MatchPresentation::GetShortStatus(m);
+                rc.st_level = st.level;
+                std::string effNote = MatchPresentation::EffectiveNote(m);
+                rc.has_user_note = !m.user_note.empty();
+                rc.has_eff_note = !effNote.empty();
+                rc.note_tip = rc.has_eff_note ? ("备注：" + effNote + "（点击编辑）") : "点击给这局添加备注";
 
-            std::optional<int> gap;
-            if (m.p1_fps > 0 && m.p01_fps_est) gap = std::max(0, (int)std::llround(m.p1_fps - *m.p01_fps_est));
-            int p01Sev = MatchPresentation::P01DropSeverity(m);
-            D2D1_COLOR_F gapCol = (p01Sev >= 2) ? p.bad : ((p01Sev == 1) ? p.warn : ((gap && *gap == 0) ? p.text_muted : p.text));
-            std::string gapTxt = gap ? (*gap > 0 ? ("-" + std::to_string(*gap)) : "0") : "-";
-            std::string netStr = m.ping_p50 ? (std::to_string(*m.ping_p50) + "ms / " + MatchPresentation::FmtNum(std::max(m.dl_drop_pct.value_or(0.0), m.ul_drop_pct.value_or(0.0)), 1) + "%") : "-";
-            auto st = MatchPresentation::GetShortStatus(m);
-            std::string effNote = MatchPresentation::EffectiveNote(m);
-            D2D1_COLOR_F stCol = st.level == "bad" ? p.bad : (st.level == "warn" ? p.warn : p.text_muted);
-            D2D1_COLOR_F noteCol = !m.user_note.empty() ? p.text : (!effNote.empty() ? p.text_sec : p.text_muted);
-            std::string noteDisp = !effNote.empty() ? effNote : (rowHov ? "+ 备注" : "-");
+                rc.vals[0] = MatchPresentation::FmtShortTime(m.ended_at);
+                rc.vals[1] = MatchPresentation::MapZh(m.map_name);
+                rc.vals[2] = MatchPresentation::FormatModeWithSource(m);
+                rc.vals[3] = effNote;
+                rc.vals[4] = MatchPresentation::FmtDur(m.valid_sec);
+                rc.vals[5] = MatchPresentation::FmtNum(m.avg_fps, 0);
+                rc.vals[6] = MatchPresentation::FmtNum(m.p1_fps, 0);
+                rc.vals[7] = MatchPresentation::FmtNum(m.p01_fps_est, 0);
+                rc.vals[8] = gapTxt;
+                rc.vals[9] = netStr;
+                rc.vals[10] = st.text;
+            }
 
-            std::string vals[11] = {
-                MatchPresentation::FmtShortTime(m.ended_at),
-                MatchPresentation::MapZh(m.map_name),
-                MatchPresentation::FormatModeWithSource(m),
-                noteDisp,
-                MatchPresentation::FmtDur(m.valid_sec),
-                MatchPresentation::FmtNum(m.avg_fps, 0),
-                MatchPresentation::FmtNum(m.p1_fps, 0),
-                MatchPresentation::FmtNum(m.p01_fps_est, 0),
-                gapTxt, netStr, st.text
-            };
+            bool isSel = (selMatchId >= 0 && m.id == selMatchId);
+            float rowHt = std::max(ButtonHoverProgress(rc.rid), ButtonHoverProgress(rc.note_btn_id));
+            bool rowHov = IsHovered(rc.rid) || IsHovered(rc.note_btn_id);
+            if (isSel) {
+                gfx.FillRect(rr, p.selected_row);
+                gfx.FillRoundRect(D2D1::RectF(x0, y + 7.0f, x0 + 2.5f, y + 29.0f), 1.25f, p.accent);
+            } else if (rowHt > 0.01f) {
+                gfx.FillRect(rr, LerpColor(p.bg, p.surface_hover, rowHt));
+            }
+
+            D2D1_COLOR_F gapCol = (rc.p01_sev >= 2) ? p.bad : ((rc.p01_sev == 1) ? p.warn : (rc.gap_is_zero ? p.text_muted : p.text));
+            D2D1_COLOR_F stCol = rc.st_level == "bad" ? p.bad : (rc.st_level == "warn" ? p.warn : (isSel ? p.text_sec : p.text_muted));
+            D2D1_COLOR_F noteCol = rc.has_user_note ? p.text : (rc.has_eff_note ? p.text_sec : p.text_muted);
+
             for (int c = 0; c < 11; c++) {
                 if (c == 3) {
                     D2D1_RECT_F ncRect = D2D1::RectF(colX[3], y + 5.0f, colX[3] + colW[3] - 6.0f, y + 31.0f);
-                    bool nh = IsHovered(noteBtnId);
-                    if (nh) {
-                        gfx.FillRoundRect(ncRect, 4.0f, p.surface);
-                        gfx.StrokeRoundRect(ncRect, 4.0f, p.border_strong);
+                    float nht = ButtonHoverProgress(rc.note_btn_id);
+                    if (nht > 0.01f) {
+                        gfx.FillRoundRect(ncRect, 4.0f, WithAlpha(p.surface, nht));
+                        gfx.StrokeRoundRect(ncRect, 4.0f, WithAlpha(p.border_strong, nht));
                     }
-                    gfx.DrawTextStr(vals[3], D2D1::RectF(colX[3] + 6.0f, y, colX[3] + colW[3] - 12.0f, y + 36.0f),
-                                    13.0f, 400, nh ? p.text : noteCol, TextAlign::Left);
+                    static const std::string kAddNote = "+ 备注";
+                    static const std::string kDash = "-";
+                    const std::string& noteText = rc.has_eff_note ? rc.vals[3] : (rowHov ? kAddNote : kDash);
+                    gfx.DrawTextStr(noteText, D2D1::RectF(colX[3] + 6.0f, y, colX[3] + colW[3] - 12.0f, y + 36.0f),
+                                    13.0f, 400, LerpColor(noteCol, p.text, nht), TextAlign::Left);
                     continue;
                 }
                 float lx = colX[c] + (c == 10 ? 16.0f : 0.0f);
@@ -818,23 +973,29 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
                 if (c == 2) col = p.text_sec;
                 else if (c == 8) col = gapCol;
                 else if (c == 10) col = stCol;
-                gfx.DrawTextStr(vals[c], D2D1::RectF(lx, y, colX[c] + colW[c], y + 36.0f), 13.0f, 400, col, alg[c]);
+                gfx.DrawTextStr(rc.vals[c], D2D1::RectF(lx, y, colX[c] + colW[c], y + 36.0f), 13.0f, 400, col, alg[c]);
             }
-            int mid = m.id;
-            MatchRecord copyM = m;
-            RegisterHit(rr, rid, [this, mid]() { LoadReportData(mid); SwitchTab("report"); }, "", false,
-                        [this, copyM]() { OpenMatchNoteModal(copyM); });
-            D2D1_RECT_F nHit = D2D1::RectF(colX[3] + 2.0f, y + 4.0f, colX[3] + colW[3] - 4.0f, y + 32.0f);
-            std::string nTip = !effNote.empty() ? ("备注：" + effNote + "（点击编辑）") : "点击给这局添加备注";
-            RegisterHit(nHit, noteBtnId, [this, copyM]() { OpenMatchNoteModal(copyM); }, nTip, false,
-                        [this, copyM]() { OpenMatchNoteModal(copyM); });
+
+            // Clamp hit rects strictly below sticky header so hidden upper rows never intercept sort clicks
+            if (rr.bottom > rowClipTop + 1.0f) {
+                D2D1_RECT_F rHit = rr;
+                if (rHit.top < rowClipTop) rHit.top = rowClipTop;
+                int mid = m.id;
+                RegisterHit(rHit, rc.rid, [this, mid]() { LoadReportData(mid); SwitchTab("report"); }, "", false,
+                            [this, mid]() { OpenMatchNoteModalById(mid); });
+                D2D1_RECT_F nHit = D2D1::RectF(colX[3] + 2.0f, std::max(rowClipTop, y + 4.0f), colX[3] + colW[3] - 4.0f, y + 32.0f);
+                if (nHit.bottom > nHit.top + 2.0f) {
+                    RegisterHit(nHit, rc.note_btn_id, [this, mid]() { OpenMatchNoteModalById(mid); }, rc.note_tip, false,
+                                [this, mid]() { OpenMatchNoteModalById(mid); });
+                }
+            }
             gfx.DrawLine(x0, std::round(y + 36.0f) + 0.5f, x0 + cw, std::round(y + 36.0f) + 0.5f, p.border_hair, 1.0f);
         }
         y += 36.0f;
     }
 
-    if ((int)allMatches_.size() > showCount) {
-        int rem = (int)allMatches_.size() - showCount;
+    if ((int)matchOrder_.size() > showCount) {
+        int rem = (int)matchOrder_.size() - showCount;
         DrawButton(gfx, p, D2D1::RectF(x0 + (cw - 160.0f) * 0.5f, y + 14.0f, x0 + (cw + 160.0f) * 0.5f, y + 46.0f),
                    "m_more", "展开剩余 " + std::to_string(rem) + " 局", false, [this]() {
             matchesDisplayLimit_ += 250;
@@ -842,21 +1003,125 @@ void AppWindow::RenderMatchesPage(D2DEngine& gfx, const Palette& p, float x0, fl
         });
         y += 58.0f;
     }
+
+    if (isSticky) {
+        gfx.PopClip();
+        paintHeader(kTopBarH, true);
+    }
 }
 
-// ---------------- Modals ----------------
+// ---------------- Modals (Bilinear Spring Bubble Morph from Button Origin) ----------------
+D2D1_RECT_F AppWindow::ComputeModalTargetRect(ModalType type, float W, float H) const {
+    float tW = 516.0f, tH = 254.0f;
+    if (type == ModalType::DirAndGuide) {
+        tW = std::min(680.0f, W - 48.0f); tH = 510.0f;
+    } else if (type == ModalType::Milestone) {
+        tW = 480.0f; tH = msUseNow_ ? 360.0f : 434.0f;
+    } else if (type == ModalType::MatchNote) {
+        tW = 440.0f; tH = 276.0f;
+    } else if (type == ModalType::AboutUpdate) {
+        tW = 516.0f; tH = 254.0f;
+    }
+    float tX = std::floor((W - tW) * 0.5f);
+    float tY = std::floor((H - tH) * 0.5f);
+    return D2D1::RectF(tX, tY, tX + tW, tY + tH);
+}
+
 void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) {
-    gfx.FillRect(D2D1::RectF(0, 0, W, H), p.modal_scrim);
+    D2D1_RECT_F target = ComputeModalTargetRect(modal_, W, H);
+    modalTargetRect_ = target;
+
+    bool animating = (modalClosing_ || modalAnim_.active);
+    float prog = animating ? modalAnim_.value : 1.0f;
+    float scrimA = std::clamp(prog, 0.0f, 1.0f);
+    gfx.FillRect(D2D1::RectF(0, 0, W, H), WithAlpha(p.modal_scrim, scrimA));
+
+    if (animating && !modalSnapBuf_.empty()) {
+        bool hasOrigin = (modalOriginRect_.right > modalOriginRect_.left && modalOriginRect_.bottom > modalOriginRect_.top);
+        auto lerpF = [](float a, float b, float t) { return a + (b - a) * t; };
+        auto smoothstep = [](float e0, float e1, float x) {
+            float t = std::clamp((x - e0) / std::max(1e-4f, e1 - e0), 0.0f, 1.0f);
+            return t * t * (3.0f - 2.0f * t);
+        };
+
+        float targetW = target.right - target.left;
+        float targetH = target.bottom - target.top;
+        // True button-origin expanding bubble:
+        // Original button stays cleanly in place (with active highlight, never deleted into a hole),
+        // while an unlabelled soft rounded bubble (zero duplicate button text!) blooms smoothly out
+        // from the button's bottom-center into the centered modal card, fading in 1:1 crisp ClearType content.
+        D2D1_RECT_F src{};
+        if (hasOrigin) {
+            float ox = (modalOriginRect_.left + modalOriginRect_.right) * 0.5f;
+            float oy = modalOriginRect_.bottom;
+            src = D2D1::RectF(ox - 16.0f, oy - 10.0f, ox + 16.0f, oy + 10.0f);
+        } else {
+            src = D2D1::RectF(target.left + targetW * 0.06f, target.top + targetH * 0.06f,
+                              target.right - targetW * 0.06f, target.bottom - targetH * 0.06f);
+        }
+
+        float pClamped = std::clamp(prog, 0.0f, 1.0f);
+        D2D1_RECT_F cur = D2D1::RectF(
+            lerpF(src.left, target.left, prog),
+            lerpF(src.top, target.top, prog),
+            lerpF(src.right, target.right, prog),
+            lerpF(src.bottom, target.bottom, prog));
+        float rad = lerpF(18.0f, 8.0f, pClamped);
+        float shellAlpha = smoothstep(0.0f, 0.18f, pClamped);
+
+        gfx.FillRoundRect(D2D1::RectF(cur.left, cur.top + 5.0f * pClamped, cur.right, cur.bottom + 10.0f * pClamped),
+                          rad + 2.0f, Rgba(0x000000, (p.is_light ? 0.11f : 0.36f) * pClamped));
+        gfx.FillRoundRect(cur, rad, WithAlpha(p.surface, shellAlpha));
+
+        float contentA = modalClosing_
+            ? smoothstep(0.46f, 0.94f, pClamped)
+            : smoothstep(0.38f, 0.94f, pClamped);
+        if (contentA > 0.005f) {
+            float curCx = (cur.left + cur.right) * 0.5f;
+            float curCy = (cur.top + cur.bottom) * 0.5f;
+            float yDrift = (1.0f - contentA) * 5.0f;
+            float originX = curCx - targetW * 0.5f;
+            float originY = curCy - targetH * 0.5f + yDrift;
+            gfx.BlitAlphaRoundedSurface(modalSnapBuf_, modalSnapW_, modalSnapH_, modalSnapStride_,
+                                        cur, rad, originX, originY, contentA);
+        }
+
+        gfx.StrokeRoundRect(cur, rad, WithAlpha(p.border_strong, shellAlpha));
+        return;
+    }
+
+    gfx.FillRoundRect(D2D1::RectF(target.left, target.top + 5.0f, target.right, target.bottom + 10.0f), 10.0f,
+                      Rgba(0x000000, p.is_light ? 0.11f : 0.36f));
+    gfx.FillRoundRect(target, 8.0f, p.surface);
+    gfx.StrokeRoundRect(target, 8.0f, p.border_strong);
+    RenderModalCardContent(gfx, p, target, false);
+}
+
+void AppWindow::RenderModalCardContent(D2DEngine& gfx, const Palette& p, D2D1_RECT_F cardRect, bool forSnapshot) {
+    float mx = cardRect.left, my = cardRect.top;
+    float mw = cardRect.right - cardRect.left, mh = cardRect.bottom - cardRect.top;
+    auto regHit = [&](D2D1_RECT_F r, const std::string& id, std::function<void()> cb, const std::string& tip = "") {
+        if (!forSnapshot) RegisterHit(r, id, std::move(cb), tip, true);
+    };
+    auto drawBtn = [&](D2D1_RECT_F r, const std::string& id, const std::string& text, bool primary,
+                       std::function<void()> cb, const std::string& tip = "") {
+        if (forSnapshot) {
+            if (primary) {
+                gfx.FillRoundRect(r, 5.0f, p.pri_bg);
+                gfx.DrawTextStr(text, r, 13.0f, 450, p.pri_text, TextAlign::Center, VAlign::Center, false, true);
+            } else {
+                gfx.FillRoundRect(r, 6.0f, p.surface);
+                gfx.StrokeRoundRect(r, 6.0f, p.border);
+                gfx.DrawTextStr(text, r, 13.0f, 400, p.text_sec, TextAlign::Center, VAlign::Center);
+            }
+        } else {
+            DrawButton(gfx, p, r, id, text, primary, std::move(cb), tip, true);
+        }
+    };
 
     if (modal_ == ModalType::DirAndGuide) {
-        float mw = std::min(680.0f, W - 48.0f);
-        float mh = 510.0f;
-        float mx = (W - mw) * 0.5f, my = (H - mh) * 0.5f;
-        gfx.FillRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.surface);
-        gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
-
         gfx.DrawTextStr("日志目录与全平台配置引导", D2D1::RectF(mx + 24, my + 18, mx + mw - 60, my + 46), 18.0f, 700, p.text);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 52, my + 18, mx + mw - 24, my + 46), "m_close", "×", false, [this]() { CloseModal(); }, "", true);
+        drawBtn(D2D1::RectF(mx + mw - 52, my + 18, mx + mw - 24, my + 46), "m_close", "×", false, [this]() { CloseModal(); });
 
         // Status cards
         float y = my + 62.0f;
@@ -886,10 +1151,12 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         gfx.FillRoundRect(D2D1::RectF(mx + 24, y, mx + mw - 144, y + 32), 5.0f, p.bg);
         gfx.StrokeRoundRect(D2D1::RectF(mx + 24, y, mx + mw - 144, y + 32), 5.0f, p.border);
         gfx.DrawTextStr("-condebug -consolelog_append", D2D1::RectF(mx + 34, y, mx + mw - 150, y + 32), 13.0f, 600, p.text);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 134, y, mx + mw - 24, y + 32), "m_copy_flag", "一键复制参数", true, [this]() {
+        D2D1_RECT_F rCopyFlag = D2D1::RectF(mx + mw - 134, y, mx + mw - 24, y + 32);
+        drawBtn(rCopyFlag, "m_copy_flag", "一键复制参数", true, [this, rCopyFlag]() {
             CopyToClipboard("-condebug -consolelog_append");
+            TriggerButtonConfirm("m_copy_flag", "已复制", rCopyFlag);
             ShowToast("已复制 -condebug -consolelog_append");
-        }, "", true);
+        });
         y += 48.0f;
 
         // Manual path input frame (hosts native EDIT hEditPath_)
@@ -899,15 +1166,15 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         D2D1_RECT_F rPathBox = D2D1::RectF(mx + 24, my + 340, mx + mw - 104, my + 374);
         gfx.FillRoundRect(rPathBox, 5.0f, p.surface);
         gfx.StrokeRoundRect(rPathBox, 5.0f, p.border_strong);
-        RegisterHit(rPathBox, "editbox_path", [this]() { if (hEditPath_) SetFocus(hEditPath_); }, "", true);
-        if (!IsWindowVisible(hwnd_)) {
+        regHit(rPathBox, "editbox_path", [this]() { if (hEditPath_) SetFocus(hEditPath_); });
+        if (!IsWindowVisible(hwnd_) || forSnapshot) {
             std::string pathPreview = GetEditTextUtf8(hEditPath_);
             if (pathPreview.empty()) pathPreview = core_.log_dir;
             gfx.DrawTextStr(pathPreview, D2D1::RectF(mx + 32, my + 340, mx + mw - 112, my + 374), 13.0f, 400, p.text);
         }
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 96, my + 340, mx + mw - 24, my + 374), "m_browse", "浏览...", false, [this]() {
+        drawBtn(D2D1::RectF(mx + mw - 96, my + 340, mx + mw - 24, my + 374), "m_browse", "浏览...", false, [this]() {
             BrowseDirDialog();
-        }, "", true);
+        });
 
         if (!modalError_.empty()) {
             gfx.DrawTextStr(modalError_, D2D1::RectF(mx + 24, my + 384, mx + mw - 24, my + 408), 12.5f, 400, p.bad);
@@ -915,7 +1182,7 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
 
         // Bottom actions
         float by = my + mh - 52.0f;
-        DrawButton(gfx, p, D2D1::RectF(mx + 24, by, mx + 126, by + 32), "m_auto_dir", "重新自动检测", false, [this]() {
+        drawBtn(D2D1::RectF(mx + 24, by, mx + 126, by + 32), "m_auto_dir", "重新自动检测", false, [this]() {
             std::string err;
             if (core_.SetLogDir("", true, err)) {
                 SetEditTextUtf8(hEditPath_, core_.log_dir);
@@ -927,10 +1194,10 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
                 modalError_ = err;
             }
             Invalidate();
-        }, "", true);
+        });
 
         if (modalDiag_.has_console_log) {
-            DrawButton(gfx, p, D2D1::RectF(mx + 136, by, mx + 266, by + 32), "m_clear_con", "清空 console.log", false, [this]() {
+            drawBtn(D2D1::RectF(mx + 136, by, mx + 266, by + 32), "m_clear_con", "清空 console.log", false, [this]() {
                 std::string err;
                 if (core_.ClearConsoleLog(err)) {
                     modalDiag_ = core_.GetLogDiagnostics();
@@ -940,11 +1207,11 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
                     modalError_ = err;
                 }
                 Invalidate();
-            }, "会先安全归档所有对局再清空日志文件释放空间", true);
+            }, "会先安全归档所有对局再清空日志文件释放空间");
         }
 
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 186, by, mx + mw - 106, by + 32), "m_cancel", "取消", false, [this]() { CloseModal(); }, "", true);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 98, by, mx + mw - 24, by + 32), "m_apply", "应用", true, [this]() {
+        drawBtn(D2D1::RectF(mx + mw - 186, by, mx + mw - 106, by + 32), "m_cancel", "取消", false, [this]() { CloseModal(); });
+        drawBtn(D2D1::RectF(mx + mw - 98, by, mx + mw - 24, by + 32), "m_apply", "应用", true, [this]() {
             std::string raw = GetEditTextUtf8(hEditPath_);
             std::string err;
             if (core_.SetLogDir(raw, false, err)) {
@@ -955,36 +1222,62 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
                 modalError_ = err;
                 Invalidate();
             }
-        }, "", true);
+        });
     } else if (modal_ == ModalType::Milestone) {
-        float mw = 480.0f, mh = msUseNow_ ? 360.0f : 434.0f;
-        float mx = (W - mw) * 0.5f, my = (H - mh) * 0.5f;
-        gfx.FillRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.surface);
-        gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
-
         gfx.DrawTextStr(editMilestoneId_ > 0 ? "编辑变更节点" : "添加变更节点",
                         D2D1::RectF(mx + 24, my + 18, mx + mw - 60, my + 46), 18.0f, 700, p.text);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 52, my + 18, mx + mw - 24, my + 46), "ms_close", "×", false, [this]() { CloseModal(); }, "", true);
+        drawBtn(D2D1::RectF(mx + mw - 52, my + 18, mx + mw - 24, my + 46), "ms_close", "×", false, [this]() { CloseModal(); });
 
         gfx.DrawTextStr("变更名称（例如：换 9800X3D、卸载游戏加加）", D2D1::RectF(mx + 24, my + 60, mx + mw - 24, my + 80), 12.5f, 400, p.text_sec);
         D2D1_RECT_F rTitleBox = D2D1::RectF(mx + 24, my + 84, mx + mw - 24, my + 118);
         gfx.FillRoundRect(rTitleBox, 5.0f, p.surface);
         gfx.StrokeRoundRect(rTitleBox, 5.0f, p.border_strong);
-        RegisterHit(rTitleBox, "editbox_title", [this]() { if (hEditMsTitle_) SetFocus(hEditMsTitle_); }, "", true);
+        regHit(rTitleBox, "editbox_title", [this]() { if (hEditMsTitle_) SetFocus(hEditMsTitle_); });
+        if (forSnapshot) {
+            gfx.DrawTextStr(GetEditTextUtf8(hEditMsTitle_), D2D1::RectF(mx + 32, my + 84, mx + mw - 32, my + 118), 13.0f, 400, p.text);
+        }
 
         // Category pills
         std::vector<SelectOption> cats = { {"硬件","硬件"},{"系统","系统"},{"驱动","驱动"},{"软件","软件"},{"设置","设置"} };
-        DrawSegGroup(gfx, p, mx + 24, my + 130, 28, cats, msCategory_, "ms_cat", [this](const std::string& v) {
-            msCategory_ = v; Invalidate();
-        }, nullptr, true);
+        if (forSnapshot) {
+            float cx = mx + 24.0f;
+            gfx.FillRoundRect(D2D1::RectF(cx, my + 130, cx + MeasureSegGroupWidth(gfx, cats), my + 158), 6.0f, p.seg_track);
+            cx += 2.0f;
+            for (const auto& c : cats) {
+                float w = std::ceil(gfx.MeasureTextWidth(c.label, 12.5f, 600)) + 20.0f;
+                bool act = (c.value == msCategory_);
+                D2D1_RECT_F br = D2D1::RectF(cx, my + 132, cx + w, my + 156);
+                if (act) gfx.FillRoundRect(br, 4.0f, p.seg_active);
+                gfx.DrawTextStr(c.label, br, 12.5f, act ? 700 : 400, act ? p.text : p.text_sec, TextAlign::Center, VAlign::Center);
+                cx += w;
+            }
+        } else {
+            DrawSegGroup(gfx, p, mx + 24, my + 130, 28, cats, msCategory_, "ms_cat", [this](const std::string& v) {
+                msCategory_ = v; Invalidate();
+            }, nullptr, true);
+        }
 
         // Time mode toggle
         std::vector<SelectOption> tModes = { {"now","当前时间（附带硬件快照）"},{"custom","指定历史时间"} };
-        DrawSegGroup(gfx, p, mx + 24, my + 168, 28, tModes, msUseNow_ ? "now" : "custom", "ms_tmode", [this](const std::string& v) {
-            msUseNow_ = (v == "now");
-            SyncModalEditControls();
-            Invalidate();
-        }, nullptr, true);
+        if (forSnapshot) {
+            float cx = mx + 24.0f;
+            gfx.FillRoundRect(D2D1::RectF(cx, my + 168, cx + MeasureSegGroupWidth(gfx, tModes), my + 196), 6.0f, p.seg_track);
+            cx += 2.0f;
+            for (const auto& tm : tModes) {
+                float w = std::ceil(gfx.MeasureTextWidth(tm.label, 12.5f, 600)) + 20.0f;
+                bool act = (tm.value == (msUseNow_ ? "now" : "custom"));
+                D2D1_RECT_F br = D2D1::RectF(cx, my + 170, cx + w, my + 194);
+                if (act) gfx.FillRoundRect(br, 4.0f, p.seg_active);
+                gfx.DrawTextStr(tm.label, br, 12.5f, act ? 700 : 400, act ? p.text : p.text_sec, TextAlign::Center, VAlign::Center);
+                cx += w;
+            }
+        } else {
+            DrawSegGroup(gfx, p, mx + 24, my + 168, 28, tModes, msUseNow_ ? "now" : "custom", "ms_tmode", [this](const std::string& v) {
+                msUseNow_ = (v == "now");
+                SyncModalEditControls();
+                Invalidate();
+            }, nullptr, true);
+        }
 
         float yNoteLbl = msUseNow_ ? (my + 206.0f) : (my + 272.0f);
         if (!msUseNow_) {
@@ -992,7 +1285,10 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
             D2D1_RECT_F rTimeBox = D2D1::RectF(mx + 24, my + 226, mx + mw - 24, my + 260);
             gfx.FillRoundRect(rTimeBox, 5.0f, p.surface);
             gfx.StrokeRoundRect(rTimeBox, 5.0f, p.border_strong);
-            RegisterHit(rTimeBox, "editbox_time", [this]() { if (hEditMsTime_) SetFocus(hEditMsTime_); }, "", true);
+            regHit(rTimeBox, "editbox_time", [this]() { if (hEditMsTime_) SetFocus(hEditMsTime_); });
+            if (forSnapshot) {
+                gfx.DrawTextStr(GetEditTextUtf8(hEditMsTime_), D2D1::RectF(mx + 32, my + 226, mx + mw - 32, my + 260), 13.0f, 400, p.text);
+            }
         }
 
         gfx.DrawTextStr("备注（选填）", D2D1::RectF(mx + 24, yNoteLbl, mx + mw - 24, yNoteLbl + 18), 12.5f, 400, p.text_sec);
@@ -1000,15 +1296,18 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
         D2D1_RECT_F rNoteBox = D2D1::RectF(mx + 24, yNoteBox, mx + mw - 24, yNoteBox + 34);
         gfx.FillRoundRect(rNoteBox, 5.0f, p.surface);
         gfx.StrokeRoundRect(rNoteBox, 5.0f, p.border_strong);
-        RegisterHit(rNoteBox, "editbox_note", [this]() { if (hEditMsNote_) SetFocus(hEditMsNote_); }, "", true);
+        regHit(rNoteBox, "editbox_note", [this]() { if (hEditMsNote_) SetFocus(hEditMsNote_); });
+        if (forSnapshot) {
+            gfx.DrawTextStr(GetEditTextUtf8(hEditMsNote_), D2D1::RectF(mx + 32, yNoteBox, mx + mw - 32, yNoteBox + 34), 13.0f, 400, p.text);
+        }
 
         if (!modalError_.empty()) {
             gfx.DrawTextStr(modalError_, D2D1::RectF(mx + 24, my + mh - 74, mx + mw - 24, my + mh - 54), 12.5f, 400, p.bad);
         }
 
         float by = my + mh - 48.0f;
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 186, by, mx + mw - 106, by + 32), "ms_cancel", "取消", false, [this]() { CloseModal(); }, "", true);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 98, by, mx + mw - 24, by + 32), "ms_save", "保存", true, [this]() {
+        drawBtn(D2D1::RectF(mx + mw - 186, by, mx + mw - 106, by + 32), "ms_cancel", "取消", false, [this]() { CloseModal(); });
+        drawBtn(D2D1::RectF(mx + mw - 98, by, mx + mw - 24, by + 32), "ms_save", "保存", true, [this]() {
             std::string title = GetEditTextUtf8(hEditMsTitle_);
             while (!title.empty() && (unsigned char)title.front() <= ' ') title.erase(title.begin());
             while (!title.empty() && (unsigned char)title.back() <= ' ') title.pop_back();
@@ -1035,21 +1334,19 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
             }
             LoadTrendsData();
             CloseModal();
-        }, "", true);
+        });
     } else if (modal_ == ModalType::MatchNote) {
-        float mw = 440.0f, mh = 276.0f;
-        float mx = (W - mw) * 0.5f, my = (H - mh) * 0.5f;
-        gfx.FillRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.surface);
-        gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
-
         gfx.DrawTextStr("对局备注", D2D1::RectF(mx + 24, my + 18, mx + mw - 60, my + 46), 18.0f, 700, p.text);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 52, my + 18, mx + mw - 24, my + 46), "mn_close", "×", false, [this]() { CloseModal(); }, "", true);
+        drawBtn(D2D1::RectF(mx + mw - 52, my + 18, mx + mw - 24, my + 46), "mn_close", "×", false, [this]() { CloseModal(); });
         gfx.DrawTextStr(editNoteSubtitle_, D2D1::RectF(mx + 24, my + 50, mx + mw - 24, my + 70), 12.5f, 400, p.text_sec);
 
         D2D1_RECT_F rNoteBox = D2D1::RectF(mx + 24, my + 82, mx + mw - 24, my + 116);
         gfx.FillRoundRect(rNoteBox, 5.0f, p.surface);
         gfx.StrokeRoundRect(rNoteBox, 5.0f, p.border_strong);
-        RegisterHit(rNoteBox, "editbox_match_note", [this]() { if (hEditMsNote_) SetFocus(hEditMsNote_); }, "", true);
+        regHit(rNoteBox, "editbox_match_note", [this]() { if (hEditMsNote_) SetFocus(hEditMsNote_); });
+        if (forSnapshot) {
+            gfx.DrawTextStr(GetEditTextUtf8(hEditMsNote_), D2D1::RectF(mx + 32, my + 82, mx + mw - 32, my + 116), 13.0f, 400, p.text);
+        }
 
         gfx.DrawTextStr("快捷填入（点击直接填入，支持继续补充，留空保存即清除）",
                         D2D1::RectF(mx + 24, my + 126, mx + mw - 24, my + 144), 12.0f, 400, p.text_muted);
@@ -1062,11 +1359,11 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
                 if (cx + bw > mx + mw - 22.0f) break;
                 D2D1_RECT_F br = D2D1::RectF(cx, ry, cx + bw, ry + 26.0f);
                 std::string bid = std::string(prefix) + std::to_string(i);
-                bool hov = IsHovered(bid);
+                bool hov = (!forSnapshot && IsHovered(bid));
                 gfx.FillRoundRect(br, 4.0f, hov ? p.surface_hover : p.bg);
                 gfx.StrokeRoundRect(br, 4.0f, hov ? p.border_strong : p.border);
                 gfx.DrawTextStr(lbl, br, 12.5f, 400, hov ? p.text : p.text_sec, TextAlign::Center);
-                RegisterHit(br, bid, [this, lbl]() {
+                regHit(br, bid, [this, lbl]() {
                     std::string cur = GetEditTextUtf8(hEditMsNote_);
                     while (!cur.empty() && (unsigned char)cur.front() <= ' ') cur.erase(cur.begin());
                     while (!cur.empty() && (unsigned char)cur.back() <= ' ') cur.pop_back();
@@ -1077,7 +1374,7 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
                         int len = GetWindowTextLengthW(hEditMsNote_);
                         SendMessageW(hEditMsNote_, EM_SETSEL, len, len);
                     }
-                }, "", true);
+                });
                 cx += bw + 6.0f;
             }
         };
@@ -1090,48 +1387,92 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
 
         float by = my + mh - 48.0f;
         if (editNoteHasUserNote_) {
-            DrawButton(gfx, p, D2D1::RectF(mx + 24, by, mx + 88, by + 32), "mn_clear", "清空", false, [this]() {
+            drawBtn(D2D1::RectF(mx + 24, by, mx + 88, by + 32), "mn_clear", "清空", false, [this]() {
                 SubmitMatchNote(true);
-            }, "", true);
+            });
         }
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 186, by, mx + mw - 106, by + 32), "mn_cancel", "取消", false, [this]() { CloseModal(); }, "", true);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 98, by, mx + mw - 24, by + 32), "mn_save", "保存", true, [this]() {
+        drawBtn(D2D1::RectF(mx + mw - 186, by, mx + mw - 106, by + 32), "mn_cancel", "取消", false, [this]() { CloseModal(); });
+        drawBtn(D2D1::RectF(mx + mw - 98, by, mx + mw - 24, by + 32), "mn_save", "保存", true, [this]() {
             SubmitMatchNote(false);
-        }, "", true);
+        });
     } else if (modal_ == ModalType::AboutUpdate) {
-        float mw = 516.0f, mh = 254.0f;
-        float mx = (W - mw) * 0.5f, my = (H - mh) * 0.5f;
-        gfx.FillRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.surface);
-        gfx.StrokeRoundRect(D2D1::RectF(mx, my, mx + mw, my + mh), 8.0f, p.border_strong);
-
         gfx.DrawTextStr("关于 CS2Log", D2D1::RectF(mx + 24, my + 20, mx + mw - 60, my + 48), 18.0f, 700, p.text);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 52, my + 20, mx + mw - 24, my + 48), "ab_close_x", "×", false, [this]() { CloseModal(); }, "", true);
+        drawBtn(D2D1::RectF(mx + mw - 52, my + 20, mx + mw - 24, my + 48), "ab_close_x", "×", false, [this]() { CloseModal(); });
 
         gfx.DrawTextStr(std::string("v") + AppUpdater::kAppVersion + " · 纯原生 C++20 离线分析 · 默认零联网",
                         D2D1::RectF(mx + 24, my + 52, mx + mw - 24, my + 70), 13.0f, 400, p.text_sec);
 
-        // Update status card
-        D2D1_RECT_F uBox = D2D1::RectF(mx + 24, my + 86, mx + mw - 24, my + 148);
-        gfx.FillRoundRect(uBox, 6.0f, p.bg);
-        gfx.StrokeRoundRect(uBox, 6.0f, p.border);
-
-        bool checking = isCheckingUpdate_.load();
+        bool checking = isCheckingUpdate_.load() || updateSpinActive_;
         std::optional<UpdateCheckResult> res;
-        {
+        if (!checking) {
             std::lock_guard<std::mutex> lk(updateMtx_);
             res = updateResult_;
         }
+        float rv = (!checking && res) ? std::clamp(updateRevealAnim_.active ? updateRevealAnim_.value : 1.0f, 0.0f, 1.0f) : 1.0f;
+
+        // Update status card (unified focal badge on left: idle dot -> 180Hz calm spinner -> animated ✓ / ↑ / !)
+        D2D1_RECT_F uBox = D2D1::RectF(mx + 24, my + 86, mx + mw - 24, my + 150);
+        updateCardRect_ = D2D1::RectF(uBox.left - 2.0f, uBox.top - 2.0f, uBox.right + 2.0f, uBox.bottom + 2.0f);
+        D2D1_COLOR_F cardBorder = p.border;
+        if (checking) {
+            cardBorder = LerpColor(p.border, p.accent, 0.40f);
+        } else if (res && res->ok && res->has_update) {
+            cardBorder = LerpColor(p.border, p.accent, 0.45f * rv);
+        } else if (res && res->ok && !res->has_update && rv < 0.99f) {
+            cardBorder = LerpColor(p.border, p.ok, (1.0f - rv) * 0.55f);
+        }
+        gfx.FillRoundRect(uBox, 6.0f, p.bg);
+        gfx.StrokeRoundRect(uBox, 6.0f, cardBorder);
+
+        // Left status emblem (24x24 center at uBox.left + 26, card midY)
+        float icx = uBox.left + 26.0f;
+        float icy = (uBox.top + uBox.bottom) * 0.5f;
+        if (checking && !forSnapshot) {
+            gfx.DrawArc(icx, icy, 8.5f, 1.7f, 0.0f, 6.283f, WithAlpha(p.accent, 0.18f));
+            gfx.DrawArc(icx, icy, 8.5f, 1.8f, updateSpinAngle_, 3.8f, p.accent);
+        } else if (res) {
+            if (res->ok && !res->has_update) {
+                gfx.FillRoundRect(D2D1::RectF(icx - 11.0f, icy - 11.0f, icx + 11.0f, icy + 11.0f), 11.0f,
+                                  WithAlpha(p.ok, 0.14f * rv));
+                gfx.DrawCheckmark(icx, icy, 10.5f, 1.8f, rv, WithAlpha(p.ok, rv));
+            } else if (res->ok && res->has_update) {
+                gfx.FillRoundRect(D2D1::RectF(icx - 11.0f, icy - 11.0f, icx + 11.0f, icy + 11.0f), 11.0f,
+                                  WithAlpha(p.accent, 0.15f * rv));
+                D2D1_COLOR_F ac = WithAlpha(p.accent, rv);
+                float dy = (1.0f - rv) * 2.5f;
+                gfx.DrawLine(icx, icy - 4.5f + dy, icx, icy + 4.5f + dy, ac, 1.7f);
+                gfx.DrawLine(icx - 3.6f, icy - 0.8f + dy, icx, icy - 4.5f + dy, ac, 1.7f);
+                gfx.DrawLine(icx + 3.6f, icy - 0.8f + dy, icx, icy - 4.5f + dy, ac, 1.7f);
+            } else {
+                gfx.FillRoundRect(D2D1::RectF(icx - 11.0f, icy - 11.0f, icx + 11.0f, icy + 11.0f), 11.0f,
+                                  WithAlpha(p.warn, 0.15f * rv));
+                D2D1_COLOR_F wc = WithAlpha(p.warn, rv);
+                gfx.DrawLine(icx, icy - 4.5f, icx, icy + 1.2f, wc, 1.8f);
+                gfx.FillRoundRect(D2D1::RectF(icx - 1.1f, icy + 3.2f, icx + 1.1f, icy + 5.4f), 1.1f, wc);
+            }
+        } else {
+            gfx.FillRoundRect(D2D1::RectF(icx - 11.0f, icy - 11.0f, icx + 11.0f, icy + 11.0f), 11.0f,
+                              WithAlpha(p.text_muted, 0.12f));
+            gfx.FillRoundRect(D2D1::RectF(icx - 3.5f, icy - 3.5f, icx + 3.5f, icy + 3.5f), 3.5f, p.text_muted);
+        }
+
         std::string stTitle = "检查更新";
         std::string stDesc = "仅在手动点击时查询线上版本号，不自动下载";
         D2D1_COLOR_F stCol = p.text;
+        float textSlideY = 0.0f;
+        float textAlpha = 1.0f;
         if (checking) {
-            stDesc = "正在查询 Gitee / GitHub...";
-            stCol = p.text_sec;
+            int dots = ((int)(updateSpinAngle_ * 0.75f)) % 3 + 1;
+            stTitle = "正在检查更新";
+            stDesc = std::string("正在查询 Gitee / GitHub 最新版本") + std::string((size_t)dots, '.');
+            stCol = p.text;
         } else if (res) {
+            textSlideY = (1.0f - rv) * 3.5f;
+            textAlpha = 0.25f + 0.75f * rv;
             if (res->ok) {
                 if (res->has_update) {
                     stTitle = "发现新版本 " + res->latest_tag;
-                    stDesc = "来源 " + res->source_name + "，请点下方链接下载";
+                    stDesc = "来源 " + res->source_name + "，可点击下方链接下载升级";
                     stCol = p.accent;
                 } else {
                     stTitle = "已是最新版本";
@@ -1144,29 +1485,41 @@ void AppWindow::RenderModal(D2DEngine& gfx, const Palette& p, float W, float H) 
                 stCol = p.warn;
             }
         }
-        gfx.DrawTextStr(stTitle, D2D1::RectF(uBox.left + 14, uBox.top + 10, uBox.right - 110, uBox.top + 30), 13.0f, 600, stCol);
-        gfx.DrawTextStr(stDesc, D2D1::RectF(uBox.left + 14, uBox.top + 32, uBox.right - 110, uBox.top + 52), 12.0f, 400, p.text_sec);
-        DrawButton(gfx, p, D2D1::RectF(uBox.right - 98, uBox.top + 15, uBox.right - 12, uBox.top + 47),
-                   "ab_check", checking ? "检查中..." : "检查更新", !checking, [this]() {
-            StartUpdateCheck();
-        }, "优先走 Gitee 国内节点只读查询", true);
+        gfx.DrawTextStr(stTitle, D2D1::RectF(uBox.left + 48, uBox.top + 11 + textSlideY, uBox.right - 110, uBox.top + 31 + textSlideY),
+                        13.0f, 600, WithAlpha(stCol, textAlpha));
+        gfx.DrawTextStr(stDesc, D2D1::RectF(uBox.left + 48, uBox.top + 33 + textSlideY, uBox.right - 110, uBox.top + 53 + textSlideY),
+                        12.0f, 400, WithAlpha(p.text_sec, textAlpha));
+
+        D2D1_RECT_F rAbCheck = D2D1::RectF(uBox.right - 98, uBox.top + 16, uBox.right - 12, uBox.top + 48);
+        updateCheckBtnRect_ = rAbCheck;
+        if (checking && !forSnapshot) {
+            gfx.FillRoundRect(rAbCheck, 6.0f, p.combo_sel_bg);
+            gfx.StrokeRoundRect(rAbCheck, 6.0f, WithAlpha(p.accent, 0.55f));
+            gfx.DrawTextStr("查询中", rAbCheck, 12.5f, 500, p.accent, TextAlign::Center, VAlign::Center);
+            regHit(rAbCheck, "ab_check", nullptr, "正在查询 Gitee / GitHub...");
+        } else {
+            bool alreadyLatest = (res && res->ok && !res->has_update);
+            std::string btnLbl = res ? (res->ok ? "重新检查" : "重试") : "检查更新";
+            drawBtn(rAbCheck, "ab_check", btnLbl, !alreadyLatest, [this]() {
+                StartUpdateCheck();
+            }, "优先走 Gitee 国内节点只读查询");
+        }
 
         gfx.DrawTextStr("升级方式：数据独立存放不会丢失，关闭程序后用新安装包替换覆盖即可。",
                         D2D1::RectF(mx + 24, my + 164, mx + mw - 24, my + 184), 12.5f, 400, p.text_muted);
 
-        float by = my + 200.0f;
-        DrawButton(gfx, p, D2D1::RectF(mx + 24, by, mx + 162, by + 32), "ab_gitee", "Gitee 下载（国内）", false, [this]() {
+        // 3 balanced full-width action buttons aligned flush with card & top-right × (168 + 10 + 140 + 10 + 140 = 468px)
+        bool hasUpd = (!checking && res && res->ok && res->has_update);
+        float by = my + 198.0f;
+        drawBtn(D2D1::RectF(mx + 24, by, mx + 192, by + 32), "ab_gitee", "Gitee 下载（国内）", hasUpd, [this]() {
             if (!AppUpdater::OpenUrlInBrowser(AppUpdater::kGiteeReleasesUrl)) ShowToast("无法打开浏览器");
-        }, "打开 Gitee 国内发布页", true);
-        DrawButton(gfx, p, D2D1::RectF(mx + 170, by, mx + 276, by + 32), "ab_github", "GitHub 下载", false, [this]() {
+        }, "打开 Gitee 国内发布页");
+        drawBtn(D2D1::RectF(mx + 202, by, mx + 342, by + 32), "ab_github", "GitHub 下载", false, [this]() {
             if (!AppUpdater::OpenUrlInBrowser(AppUpdater::kGithubReleasesUrl)) ShowToast("无法打开浏览器");
-        }, "打开 GitHub 发布页", true);
-        DrawButton(gfx, p, D2D1::RectF(mx + 284, by, mx + 392, by + 32), "ab_locate", "打开程序位置", false, [this]() {
+        }, "打开 GitHub 发布页");
+        drawBtn(D2D1::RectF(mx + 352, by, mx + mw - 24, by + 32), "ab_locate", "打开程序位置", false, [this]() {
             if (!AppUpdater::RevealCurrentExeInExplorer()) ShowToast("无法打开资源管理器");
-        }, "高亮定位当前 CS2Log.exe", true);
-        DrawButton(gfx, p, D2D1::RectF(mx + mw - 88, by, mx + mw - 24, by + 32), "ab_done", "关闭", false, [this]() {
-            CloseModal();
-        }, "", true);
+        }, "高亮定位当前 CS2Log.exe");
     }
 }
 
