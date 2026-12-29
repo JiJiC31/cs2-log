@@ -846,10 +846,56 @@ bool LogParser::IsIndividualSteamId(const std::string& sid) {
     return universe == 1ULL && accountType == 1ULL;
 }
 
+namespace {
+
+double GpdExcessRatio(double xi, double dT, double dRef) {
+    if (std::fabs(xi) < 1e-5) return dT / std::max(1e-9, dRef);
+    const double num = std::expm1(xi * dT);
+    const double den = std::expm1(xi * dRef);
+    if (std::fabs(den) < 1e-12) return dT / std::max(1e-9, dRef);
+    return num / den;
+}
+
+double SolvePickandsGpdXi(double ratioR, double d2, double d3) {
+    if (ratioR <= 1.0 + 1e-6 || d2 <= 1e-6 || d3 <= d2 + 1e-6) return -0.5;
+    double lo = -1.5, hi = 2.0;
+    for (int i = 0; i < 48; i++) {
+        double mid = 0.5 * (lo + hi);
+        if (GpdExcessRatio(mid, d3, d2) < ratioR) lo = mid;
+        else hi = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
+double MeanGpdTerm(double xi, double u) {
+    if (std::fabs(xi) < 1e-5) return u - 1.0;
+    return (std::exp(xi * u) - 1.0 / (1.0 - xi)) / xi;
+}
+
+double SolveCensoredMeanGpdXi(double ratioR, double u1, double u3) {
+    constexpr double kLo = -1.5;
+    constexpr double kHi = 0.98;
+    const double rLo = MeanGpdTerm(kLo, u3) / std::max(1e-9, MeanGpdTerm(kLo, u1));
+    const double rHi = MeanGpdTerm(kHi, u3) / std::max(1e-9, MeanGpdTerm(kHi, u1));
+    if (ratioR <= rLo) return kLo;
+    if (ratioR >= rHi) return kHi;
+    double lo = kLo, hi = kHi;
+    for (int i = 0; i < 48; i++) {
+        double mid = 0.5 * (lo + hi);
+        double val = MeanGpdTerm(mid, u3) / std::max(1e-9, MeanGpdTerm(mid, u1));
+        if (val < ratioR) lo = mid;
+        else hi = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
+} // namespace
+
 std::optional<double> LogParser::CalcEstimatedP01Fps(double avgFps, double p1Fps,
                                                      std::optional<double> frameP99Ms,
                                                      std::optional<double> frame1s50Ms,
-                                                     std::optional<double> frame1s95Ms)
+                                                     std::optional<double> frame1s95Ms,
+                                                     std::optional<double> frameAvgMs)
 {
     if (!frame1s50Ms || *frame1s50Ms <= 0.0) return std::nullopt;
     double t99 = (frameP99Ms && *frameP99Ms > 0.0) ? *frameP99Ms : (p1Fps > 0.0 ? (1000.0 / p1Fps) : 0.0);
@@ -857,48 +903,65 @@ std::optional<double> LogParser::CalcEstimatedP01Fps(double avgFps, double p1Fps
         return RoundToEven(1000.0 / *frame1s50Ms, 1);
     }
 
-    // Extreme Value Theory (Block Maxima with physics-bounded adaptive extremal index theta):
-    //   1% Low  (alpha = 0.01):   u1  = ln(100)
-    //   0.1% Low (alpha = 0.001): uT  = ln(1000)
-    //   1s max P50:               u50 = ln(theta50 * f / ln(2))
-    //   1s max P95:               u95 = ln(theta95 * f / -ln(0.95))
-    // Physics-bounded temporal clustering mapping (verified on 5 CapFrameX captures, ~810k frames):
-    //   - t50 / t99 <= 1.00 (strongly clustered stutters) -> theta50 = 0.35
-    //   - t50 / t99 >= 1.35 (dispersed / 1 Hz spikes)     -> theta50 = 0.75
-    //   - extreme 5% second peaks are isolated in time    -> theta95 = 1.00
-    // Monotone envelope guarantees 0 < t99 <= mt50 <= mt95 and 0% inversion across all FPS tiers.
-    const double clusterRatio = (*frame1s50Ms) / std::max(1e-6, t99);
-    const double clusterFrac = std::clamp((clusterRatio - 1.0) / 0.35, 0.0, 1.0);
-    const double theta50 = 0.35 + 0.40 * clusterFrac;
-    constexpr double kTheta95 = 1.00;
     const double f = std::max(10.0, avgFps > 0.0 ? avgFps : (1000.0 / t99));
-    const double u1 = std::log(100.0);
-    const double uT = std::log(1000.0);
-    const double u50 = std::log((theta50 * f) / std::log(2.0));
-    const double u95 = std::log((kTheta95 * f) / (-std::log(0.95)));
-
+    const double tAvg = (frameAvgMs && *frameAvgMs > 0.0) ? *frameAvgMs : (1000.0 / f);
     const double mt50 = std::max(t99, *frame1s50Ms);
-    const double mt95 = (frame1s95Ms && *frame1s95Ms > 0.0) ? std::max(mt50, *frame1s95Ms) : mt50;
+    const bool hasT95 = frame1s95Ms && *frame1s95Ms > 0.0;
+    const double mt95 = hasT95 ? std::max(mt50, *frame1s95Ms) : mt50;
 
-    auto logLerp = [](double a, double b, double w) -> double {
-        w = std::clamp(w, 0.0, 1.0);
-        return std::exp((1.0 - w) * std::log(a) + w * std::log(b));
-    };
-
-    double estMs = mt50;
-    if (u50 <= u1) {
-        // Very low FPS (<= 69.3 FPS): 1s max P50 is shallower than P99; interpolate P99 -> 1s max P95
-        estMs = logLerp(t99, mt95, (uT - u1) / std::max(1e-6, u95 - u1));
-    } else if (uT <= u50) {
-        // High FPS (>= 693.15 FPS): 0.1% lies between P99 and 1s max P50
-        estMs = logLerp(t99, mt50, (uT - u1) / std::max(1e-6, u50 - u1));
-    } else if (uT < u95) {
-        // Typical FPS (69.3 .. 693.15 FPS): 0.1% lies between 1s max P50 and 1s max P95
-        estMs = logLerp(mt50, mt95, (uT - u50) / std::max(1e-6, u95 - u50));
-    } else {
-        estMs = mt95;
+    if (mt95 <= t99 + 1e-6) {
+        double flatFps = RoundToEven(1000.0 / t99, 1);
+        if (p1Fps > 0.0 && flatFps > p1Fps) flatFps = RoundToEven(p1Fps, 1);
+        return flatFps;
     }
 
+    // Unified Log-GPD Extreme Value Estimator (de Haan & Ferreira 2006):
+    //   1% Low  (alpha = 0.01):   u1 = ln(100)
+    //   0.1% Low (alpha = 0.001): uT = ln(1000)
+    //   1s max P95 (Boole bound): u3 = ln(f / -ln(0.95))   [theta95 = 1.0]
+    const double u1 = std::log(100.0);
+    const double uT = std::log(1000.0);
+    const double u3 = std::log(f / (-std::log(0.95)));
+    const double l1 = std::log(t99);
+    const double l2 = std::log(mt50);
+    const double l3 = std::log(mt95);
+
+    double lEst = l2;
+    if (!hasT95) {
+        // Only P99 and 1s max P50 exist (legacy/incomplete block)
+        lEst = l2;
+    } else if (*frame1s50Ms > t99 * 1.01 && mt95 > mt50 * 1.005) {
+        // Case A (Fully Identified, 3 distinct tail points above P99):
+        //   Leadbetter (1983) continuous extremal index at P50 -> exact Pickands (1975)
+        //   3-quantile GPD equation on ln(T): (l3-l1)/(l2-l1) = (exp(xi*d3)-1)/(exp(xi*d2)-1).
+        constexpr double kThetaMax = 0.85;
+        const double thetaMin = std::min(kThetaMax, std::log(2.0) / (0.01 * f));
+        const double clusterFrac = std::clamp((*frame1s50Ms / t99 - 1.0) / 0.45, 0.0, 1.0);
+        const double theta50 = thetaMin + (kThetaMax - thetaMin) * clusterFrac;
+        const double u2 = std::log((theta50 * f) / std::log(2.0));
+        if (u2 > u1 + 0.05 && u2 < u3 - 0.05) {
+            const double R = (l3 - l1) / std::max(1e-9, l2 - l1);
+            const double xi = std::clamp(SolvePickandsGpdXi(R, u2 - u1, u3 - u1), -0.5, 1.2);
+            lEst = l1 + (l2 - l1) * GpdExcessRatio(xi, uT - u1, u2 - u1);
+        } else {
+            // Fallback when u2 collapses near u1 or u3 at extreme FPS
+            constexpr double kPwmXiPrior = 0.36;
+            lEst = l1 + (l3 - l1) * GpdExcessRatio(kPwmXiPrior, uT - u1, u3 - u1);
+        }
+    } else {
+        // Case B (Underdetermined, 1s max P50 <= P99, only 2 points above P99):
+        //   Combine Hosking & Wallis (1987) PWM domain median prior (xi_0 = 0.36, Coles & Powell 1996)
+        //   with analytical Left-Censored Mean-LogGPD identity (captures flat-capped RTSS/driver tails).
+        constexpr double kPwmXiPrior = 0.36;
+        const double l0 = std::log(std::min(tAvg, 0.995 * t99));
+        const double Rmean = (l3 - l0) / std::max(1e-6, l1 - l0);
+        const double xiCens = SolveCensoredMeanGpdXi(Rmean, u1, u3);
+        const double xi = std::max(kPwmXiPrior, std::min(0.95, xiCens));
+        lEst = l1 + (l3 - l1) * GpdExcessRatio(xi, uT - u1, u3 - u1);
+    }
+
+    lEst = std::clamp(lEst, l1, l3);
+    double estMs = std::exp(lEst);
     double estFps = RoundToEven(1000.0 / std::max(1e-6, estMs), 1);
     if (p1Fps > 0.0 && estFps > p1Fps) {
         estFps = RoundToEven(p1Fps, 1);
@@ -916,16 +979,56 @@ int LogParser::ClassifyP01Severity(double p1Fps, std::optional<double> p01Fps) {
     return 0;
 }
 
+FrameCapMode LogParser::DetectFrameCapMode(const MatchRecord& m) {
+    const double tAvg = (m.frame_avg_ms && *m.frame_avg_ms > 0.0)
+        ? *m.frame_avg_ms
+        : (m.avg_fps > 0.0 ? (1000.0 / m.avg_fps) : 0.0);
+
+    // 1. Source 2 built-in fps_max: Sleeping active on >= 50% frames & >= 15% of avg frame time
+    if (m.total_frames > 0 && tAvg > 0.0) {
+        for (const auto& d : m.vprof_details) {
+            if (d.metric_name == "Sleeping") {
+                if (d.active_n >= (int)(0.50 * m.total_frames) && d.avg_ms >= 0.15 * tAvg) {
+                    return FrameCapMode::InGameFpsMax;
+                }
+                break;
+            }
+        }
+    }
+
+    // 2. External Present-boundary frame limiter (RTSS / driver Chill / FRTC):
+    //    High steady Present_RenderDevice avg with tiny spike ratio & flat p1/avg ceiling.
+    if (m.avg_fps > 0.0 && m.p1_fps > 0.0 && (m.p1_fps / m.avg_fps) >= 0.82 &&
+        m.present_avg_ms && *m.present_avg_ms >= 0.40 && m.present_1s50_ms) {
+        const double pa = *m.present_avg_ms;
+        const double p50 = *m.present_1s50_ms;
+        const double p95 = m.present_1s95_ms.value_or(p50);
+        if ((p50 / pa) <= 1.55 && (p95 / pa) <= 2.20) {
+            return FrameCapMode::ExternalPresentCap;
+        }
+    }
+    return FrameCapMode::None;
+}
+
+int LogParser::ClassifyPresentSeverity(const MatchRecord& m) {
+    if (!m.present_1s50_ms) return 0;
+    if (DetectFrameCapMode(m) == FrameCapMode::ExternalPresentCap) return 0;
+    if (*m.present_1s50_ms >= 1.5) return 2;
+    if (*m.present_1s50_ms >= 1.2) return 1;
+    return 0;
+}
+
 void LogParser::RefreshDerivedMetrics(MatchRecord& m) {
     if (m.frame_1s50_ms && *m.frame_1s50_ms > 0.0) {
-        m.p01_fps_est = CalcEstimatedP01Fps(m.avg_fps, m.p1_fps, m.frame_p99_ms, m.frame_1s50_ms, m.frame_1s95_ms);
+        m.p01_fps_est = CalcEstimatedP01Fps(m.avg_fps, m.p1_fps, m.frame_p99_ms, m.frame_1s50_ms, m.frame_1s95_ms, m.frame_avg_ms);
     } else if (m.p01_fps_est && m.p1_fps > 0.0 && *m.p01_fps_est > m.p1_fps) {
         m.p01_fps_est = RoundToEven(m.p1_fps, 1);
     }
 
     const int p01Sev = ClassifyP01Severity(m.p1_fps, m.p01_fps_est);
+    const int presSev = ClassifyPresentSeverity(m);
     std::vector<std::string> anomalies;
-    if (m.present_1s50_ms && *m.present_1s50_ms >= 1.2) {
+    if (presSev >= 1 && m.present_1s50_ms) {
         anomalies.push_back("显卡提交偏高 (" + FmtFixed(*m.present_1s50_ms, 2) + " ms)");
     }
     if (p01Sev >= 1 && m.p01_fps_est) {
@@ -946,7 +1049,7 @@ void LogParser::RefreshDerivedMetrics(MatchRecord& m) {
     }
 
     std::string healthStatus = "ok";
-    if ((m.present_1s50_ms.value_or(0.0) >= 1.5) ||
+    if ((presSev >= 2) ||
         (p01Sev >= 2) ||
         (m.dl_drop_pct.value_or(0.0) >= 1.0) ||
         (m.ul_drop_pct.value_or(0.0) >= 1.0)) {

@@ -398,30 +398,39 @@ int main() {
         Check(okVer && t1 == "v2.0.1" && t2 == "v2.1.0", "T1.12_UpdaterSemVerAndLocation", t1 + " | " + t2);
     }
 
-    // T1.13 Adaptive Monotone EVT Log-Tail 0.1% Low estimator (verified on 5 CapFrameX captures) & unified severity
+    // T1.13 Unified Log-GPD 0.1% Low estimator (Pickands 3-pt + Coles-Powell PWM + Left-Censored Mean-LogGPD) & severity
     {
-        // Case 1: CapFrameX #1 normal (Avg=648.9, P1=441.6, true P0.1=294.1, 1sP50=2.37ms, 1sP95=7.98ms)
-        auto e1 = LogParser::CalcEstimatedP01Fps(648.9, 441.6, 2.26, 2.37, 7.98);
-        // Case 2: CapFrameX #4 dispersed spikes (Avg=635.5, P1=350.0, true P0.1=227.2, 1sP50=3.88ms, 1sP95=9.33ms)
-        auto e2 = LogParser::CalcEstimatedP01Fps(635.5, 350.0, 2.86, 3.88, 9.33);
-        // Case 3: CapFrameX #5 blind inverted VProf (Avg=565.1, P1=338.9, true P0.1=255.8, 1sP50=2.73ms < P99, 1sP95=5.40ms)
-        auto e3 = LogParser::CalcEstimatedP01Fps(565.1, 338.9, 2.95, 2.73, 5.40);
-        // Case 4: Low-FPS 200fps real scaled match (Avg=200.3, P1=136.3, true P0.1=90.8, 1sP50=6.98ms, 1sP95=14.49ms)
-        auto e4 = LogParser::CalcEstimatedP01Fps(200.3, 136.3, 7.34, 6.98, 14.49);
-        // Case 5: Very low FPS <= 69.3 (u50 <= u1 branch: Avg=50, P1=35, 1sP50=30ms, 1sP95=50ms)
-        auto e5 = LogParser::CalcEstimatedP01Fps(50.0, 35.0, 28.57, 30.0, 50.0);
-        // Case 6: Missing 1s max P95 graceful fallback + upper clamp
-        auto e6 = LogParser::CalcEstimatedP01Fps(552.0, 366.0, 2.73, 2.65, std::nullopt);
+        // Verified real VProf -> CapFrameX ground-truth anchors:
+        // 1) DM dispersed spikes (22:08): true Active=229.6, Full=227.2 -> Pickands 3-pt ~231.2
+        auto eDm   = LogParser::CalcEstimatedP01Fps(637.7, 341.7, 2.93, 3.88, 9.28, 1.57);
+        // 2) GamePP 1Hz bimodal stutter (09:01): true Active=250.2, Full=244.9 -> Pickands 3-pt ~249.7
+        auto eGpp  = LogParser::CalcEstimatedP01Fps(590.2, 379.7, 2.63, 3.78, 5.73, 1.69);
+        // 3) Clean uncapped (22:44): true Active=299.8, Full=294.5 -> Pickands 3-pt ~310.6
+        auto eCln  = LogParser::CalcEstimatedP01Fps(597.4, 407.4, 2.45, 2.55, 5.85, 1.67);
+        // 4) RTSS locked 400 (09:46): true Full=309.7, Active=315.5 -> Left-Censored Mean-LogGPD ~308.3
+        auto eRtss = LogParser::CalcEstimatedP01Fps(400.0, 375.7, 2.66, 2.62, 5.87, 2.50);
+        // 5) Underdetermined uncapped (22:20, t50 < P99): true Full=255.8 -> Empirical-Bayes PWM ~284.3 (non-underestimating)
+        auto eEb   = LogParser::CalcEstimatedP01Fps(565.1, 338.9, 2.95, 2.73, 5.40, 1.77);
+        // 6) Exact flat cap (avg == p99 == t50 == t95 = 5.56ms -> 180.0 FPS)
+        auto eFlat = LogParser::CalcEstimatedP01Fps(180.0, 180.0, 5.56, 5.56, 5.56, 5.56);
+        // 7) Very low FPS (50 FPS, u3 < uT clamp check)
+        auto eLo   = LogParser::CalcEstimatedP01Fps(50.0, 35.0, 28.57, 30.0, 50.0, 20.0);
+        // 8) Severe 306ms & 204ms stalls (must drop hard and trigger warn/bad severity!)
+        auto eStl  = LogParser::CalcEstimatedP01Fps(613.7, 206.3, 4.85, 6.75, 305.98, 1.63);
+        auto eStl2 = LogParser::CalcEstimatedP01Fps(697.0, 330.8, 3.02, 5.50, 203.63, 1.43);
+        // 9) Missing 1s max P95 graceful fallback + upper clamp
+        auto eNo95 = LogParser::CalcEstimatedP01Fps(552.0, 366.0, 2.73, 2.65, std::nullopt, 1.81);
 
-        // Unified ratio+gap severity checks (healthy high-FPS, heavy GamePP stutter, low-FPS stutter)
-        int sevHealthy = LogParser::ClassifyP01Severity(455.8, 327.2); // ratio=71.8% -> ok (0)
+        // Unified ratio+gap severity checks
+        int sevHealthy = LogParser::ClassifyP01Severity(407.4, 310.6); // ratio=76.2% -> ok (0)
         int sevWarn    = LogParser::ClassifyP01Severity(400.0, 250.0); // ratio=62.5%, gap=150 -> warn (1)
         int sevBadHi   = LogParser::ClassifyP01Severity(442.0, 219.5); // ratio=49.7%, gap=222 -> bad (2)
-        int sevBadLo   = LogParser::ClassifyP01Severity(140.0,  70.0); // ratio=50.0%, gap=70 -> bad (2)
+        int sevStl     = LogParser::ClassifyP01Severity(206.3, eStl);  // ratio~61%, gap~80 -> warn (1)
+        int sevBadStl2 = LogParser::ClassifyP01Severity(330.8, eStl2); // ratio~50%, gap~165 -> bad (2)
         int sevTinyOk  = LogParser::ClassifyP01Severity( 60.0,  35.0); // gap=25 < 40 -> ok (0)
 
         MatchRecord mClamped;
-        mClamped.avg_fps = 565.1; mClamped.p1_fps = 338.9;
+        mClamped.avg_fps = 565.1; mClamped.p1_fps = 338.9; mClamped.frame_avg_ms = 1.77;
         mClamped.frame_p99_ms = 2.95; mClamped.frame_1s50_ms = 2.73; mClamped.frame_1s95_ms = 5.40;
         LogParser::RefreshDerivedMetrics(mClamped);
         std::string sub1 = MatchPresentation::FormatP01GapText(mClamped);
@@ -430,20 +439,74 @@ int main() {
         mEqual.p1_fps = 200.0; mEqual.p01_fps_est = 200.0;
         std::string subEq = MatchPresentation::FormatP01GapText(mEqual);
 
-        bool okEvt = e1 && std::fabs(*e1 - 301.7) <= 2.0 && *e1 <= 441.6 &&
-                     e2 && std::fabs(*e2 - 230.0) <= 3.0 && *e2 <= 350.0 &&
-                     e3 && std::fabs(*e3 - 275.4) <= 2.0 && *e3 <= 338.9 &&
-                     e4 && *e4 >= 82.0 && *e4 <= 96.0 && *e4 <= 136.3 &&
-                     e5 && *e5 < 35.0 && *e5 >= 20.0 &&
-                     e6 && std::fabs(*e6 - 366.0) <= 0.1 &&
-                     sevHealthy == 0 && sevWarn == 1 && sevBadHi == 2 && sevBadLo == 2 && sevTinyOk == 0 &&
+        bool okEvt = eDm   && std::fabs(*eDm   - 231.2) <= 2.5 && *eDm   <= 341.7 &&
+                     eGpp  && std::fabs(*eGpp  - 249.7) <= 2.5 && *eGpp  <= 379.7 &&
+                     eCln  && std::fabs(*eCln  - 310.6) <= 3.0 && *eCln  <= 407.4 &&
+                     eRtss && std::fabs(*eRtss - 308.3) <= 3.0 && *eRtss <= 375.7 &&
+                     eEb   && *eEb >= 255.8 && *eEb <= 338.9 &&
+                     eFlat && std::fabs(*eFlat - 180.0) <= 0.2 &&
+                     eLo   && *eLo < 35.0 && *eLo >= 20.0 &&
+                     eStl  && *eStl < 135.0 &&
+                     eStl2 && *eStl2 < 180.0 &&
+                     eNo95 && std::fabs(*eNo95 - 366.0) <= 0.1 &&
+                     (*eCln - *eGpp) >= 50.0 && // Preserves GamePP ON/OFF contrast
+                     sevHealthy == 0 && sevWarn == 1 && sevBadHi == 2 && sevStl >= 1 && sevBadStl2 == 2 && sevTinyOk == 0 &&
                      sub1.find("低") != std::string::npos && sub1.find("高") == std::string::npos &&
                      subEq == "与 1% Low 持平";
-        Check(okEvt, "T1.13_EvtP01MonotonicityAndScaling",
-              "e1=" + std::to_string(e1.value_or(-1)) + " e2=" + std::to_string(e2.value_or(-1)) +
-              " e3=" + std::to_string(e3.value_or(-1)) + " e4=" + std::to_string(e4.value_or(-1)) +
-              " sevs=" + std::to_string(sevHealthy) + "/" + std::to_string(sevWarn) + "/" +
-              std::to_string(sevBadHi) + "/" + std::to_string(sevBadLo) + "/" + std::to_string(sevTinyOk));
+        Check(okEvt, "T1.13_UnifiedLogGpdAndSeverity",
+              "dm=" + std::to_string(eDm.value_or(-1)) + " gpp=" + std::to_string(eGpp.value_or(-1)) +
+              " cln=" + std::to_string(eCln.value_or(-1)) + " rtss=" + std::to_string(eRtss.value_or(-1)) +
+              " eb=" + std::to_string(eEb.value_or(-1)) + " stl=" + std::to_string(eStl.value_or(-1)));
+    }
+
+    // T1.14 FrameCapMode classifier & Present_RenderDevice false-positive guard
+    {
+        // Case A: Clean RTSS 400 (steady Present_RenderDevice sleep, NOT a GPU stall)
+        MatchRecord mRtss;
+        mRtss.total_frames = 93986; mRtss.avg_fps = 400.0; mRtss.p1_fps = 375.7;
+        mRtss.frame_avg_ms = 2.50; mRtss.frame_p99_ms = 2.66; mRtss.frame_1s50_ms = 2.62; mRtss.frame_1s95_ms = 5.87;
+        mRtss.present_avg_ms = 1.19; mRtss.present_1s50_ms = 1.51; mRtss.present_1s95_ms = 1.78;
+        LogParser::RefreshDerivedMetrics(mRtss);
+        auto stRtss = MatchPresentation::GetShortStatus(mRtss);
+        std::string pRtss = MatchPresentation::BuildAiPrompt(mRtss, nullptr, nullptr);
+
+        // Case B: RTSS 400 + GamePP 1Hz stutter injected on top -> MUST still catch GPU stall!
+        MatchRecord mRtssStutter = mRtss;
+        mRtssStutter.present_1s50_ms = 2.40; mRtssStutter.present_1s95_ms = 3.80;
+        LogParser::RefreshDerivedMetrics(mRtssStutter);
+
+        // Case C: In-game fps_max 400 (Sleeping dominates 99% frames)
+        MatchRecord mInGame;
+        mInGame.total_frames = 90841; mInGame.avg_fps = 399.6; mInGame.p1_fps = 393.3;
+        mInGame.frame_avg_ms = 2.50; mInGame.frame_p99_ms = 2.54; mInGame.frame_1s50_ms = 2.59; mInGame.frame_1s95_ms = 4.53;
+        VProfDetail sl; sl.metric_name = "Sleeping"; sl.avg_ms = 1.13; sl.active_n = 90207;
+        mInGame.vprof_details.push_back(sl);
+        LogParser::RefreshDerivedMetrics(mInGame);
+        std::string pInGame = MatchPresentation::BuildAiPrompt(mInGame, nullptr, nullptr);
+
+        // Case D: Uncapped GamePP GPU stall (09:01) -> MUST flag bad!
+        MatchRecord mGpuStall;
+        mGpuStall.total_frames = 137448; mGpuStall.avg_fps = 590.2; mGpuStall.p1_fps = 379.7;
+        mGpuStall.frame_avg_ms = 1.69; mGpuStall.frame_p99_ms = 2.63; mGpuStall.frame_1s50_ms = 3.78; mGpuStall.frame_1s95_ms = 5.73;
+        mGpuStall.present_avg_ms = 0.45; mGpuStall.present_1s50_ms = 2.39; mGpuStall.present_1s95_ms = 3.77;
+        LogParser::RefreshDerivedMetrics(mGpuStall);
+
+        bool okCap = LogParser::DetectFrameCapMode(mRtss) == FrameCapMode::ExternalPresentCap &&
+                     LogParser::ClassifyPresentSeverity(mRtss) == 0 &&
+                     mRtss.health_status == "ok" && stRtss.level == "ok" &&
+                     pRtss.find("外部 Present 边界限帧") != std::string::npos &&
+                     LogParser::DetectFrameCapMode(mRtssStutter) == FrameCapMode::None &&
+                     LogParser::ClassifyPresentSeverity(mRtssStutter) == 2 &&
+                     mRtssStutter.health_status == "bad" &&
+                     LogParser::DetectFrameCapMode(mInGame) == FrameCapMode::InGameFpsMax &&
+                     mInGame.health_status == "ok" &&
+                     pInGame.find("64Hz Present 锯齿") != std::string::npos &&
+                     LogParser::DetectFrameCapMode(mGpuStall) == FrameCapMode::None &&
+                     LogParser::ClassifyPresentSeverity(mGpuStall) == 2 &&
+                     mGpuStall.health_status == "bad";
+        Check(okCap, "T1.14_FrameCapModeAndPresentGuard",
+              "rtss=" + mRtss.health_status + " rtssStut=" + mRtssStutter.health_status +
+              " inGame=" + mInGame.health_status + " gpuStall=" + mGpuStall.health_status);
     }
 
     fs::remove_all(fs::path(Utf8ToWide(testDir)));

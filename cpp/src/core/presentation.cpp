@@ -122,7 +122,7 @@ std::string MatchPresentation::VprofZh(const std::string& name) {
         {"Present_RenderDevice","显卡提交画面"},{"Client Simulation","游戏逻辑计算"},
         {"ClientSimulateFrame","单帧逻辑"},{"PanoramaUI","界面绘制"},{"HUD","战局信息栏"},
         {"Prediction","动作预测"},{"ClientSimulateTick","Tick 计算"},
-        {"SoundOperators","音频处理"},{"FileSystem","磁盘读取"}
+        {"Sleeping","内置限帧休眠"},{"SoundOperators","音频处理"},{"FileSystem","磁盘读取"}
     };
     auto it = kVp.find(name);
     return it == kVp.end() ? name : it->second;
@@ -200,7 +200,7 @@ int MatchPresentation::P01DropSeverity(const MatchRecord& m) {
 }
 
 const char* MatchPresentation::P01TooltipText() {
-    return "基于极值聚集模型（经实录帧流校准）由 1% Low 与 1s max P50/P95 折算至 0.1% 分位（严格 ≤ 1% Low）；原始 1s max 见专业明细";
+    return "基于 Unified Log-GPD 极值模型（Pickands 三点解 + 左截断/经验贝叶斯闭合）由 1% Low 与 1s max 折算至 0.1% 分位（严格 ≤ 1% Low）；原始 1s max 见专业明细";
 }
 
 bool MatchPresentation::IsRecentMatch(const MatchRecord& m) {
@@ -224,11 +224,12 @@ StatusInfo MatchPresentation::GetShortStatus(const MatchRecord& m) {
     StatusInfo info;
     auto& tags = info.all;
     int p01Sev = P01DropSeverity(m);
+    int presSev = LogParser::ClassifyPresentSeverity(m);
     double dlDrop = m.dl_drop_pct.value_or(0.0);
     double ulDrop = m.ul_drop_pct.value_or(0.0);
     double dlOoo = m.dl_ooo_pct.value_or(0.0);
 
-    if (m.present_1s50_ms && *m.present_1s50_ms >= 1.2) tags.push_back("画面提交慢");
+    if (presSev >= 1) tags.push_back("画面提交慢");
     if (p01Sev >= 1) tags.push_back("低帧卡顿");
     if (ulDrop >= 0.5 && dlDrop >= 0.5) tags.push_back("双向丢包");
     else if (ulDrop >= 0.5) tags.push_back("上传丢包");
@@ -237,7 +238,7 @@ StatusInfo MatchPresentation::GetShortStatus(const MatchRecord& m) {
     if (m.dl_jitter_lt1_pct && *m.dl_jitter_lt1_pct < 95.0) tags.push_back("网络抖动");
 
     if (tags.empty()) { info.text = "正常"; info.level = "ok"; return info; }
-    bool isBad = (m.present_1s50_ms && *m.present_1s50_ms >= 1.5) || p01Sev >= 2 || ulDrop >= 1.0 || dlDrop >= 1.0;
+    bool isBad = presSev >= 2 || p01Sev >= 2 || ulDrop >= 1.0 || dlDrop >= 1.0;
     info.text = tags.size() > 2 ? (tags[0] + " · " + tags[1] + " +" + std::to_string(tags.size() - 2)) : Join(tags, " · ");
     info.level = isBad ? "bad" : "warn";
     return info;
@@ -247,7 +248,8 @@ std::string MatchPresentation::GetPlainAlertLine(const MatchRecord& m) {
     std::vector<std::string> parts;
     int gap = (m.p1_fps > 0 && m.p01_fps_est) ? std::max(0, (int)std::llround(m.p1_fps - *m.p01_fps_est)) : 0;
     int p01Sev = P01DropSeverity(m);
-    if (m.present_1s50_ms && *m.present_1s50_ms >= 1.2) {
+    int presSev = LogParser::ClassifyPresentSeverity(m);
+    if (presSev >= 1 && m.present_1s50_ms) {
         parts.push_back("显卡提交画面偏慢 (" + FmtNum(*m.present_1s50_ms, 2) + " ms，常见原因为后台监控或悬浮窗干扰)");
     } else if (p01Sev >= 1) {
         parts.push_back("0.1% Low 明显偏低（较 1% Low 落差 " + std::to_string(gap) + " 帧）");
@@ -337,8 +339,10 @@ std::string MatchPresentation::BuildAiPrompt(const MatchRecord& m, const Hardwar
         if (!topSpikeSub || d.max1s_p50_ms > topSpikeSub->max1s_p50_ms) topSpikeSub = &d;
     }
 
+    const FrameCapMode capMode = LogParser::DetectFrameCapMode(m);
+    const int presSev = LogParser::ClassifyPresentSeverity(m);
     std::vector<std::string> issues, hints;
-    if (m.present_1s50_ms && *m.present_1s50_ms >= 1.2) {
+    if (presSev >= 1 && m.present_1s50_ms) {
         issues.push_back("显卡画面提交偏慢：Present_RenderDevice 1s max P50 = " + FmtNum(*m.present_1s50_ms, 2) + " ms（健康基线 < 1.0 ms）");
         hints.push_back("- Present_RenderDevice 1s max P50 异常抬高通常指向 1 Hz 传感器轮询或覆盖层抢占 GPU/SMBus 锁（常见嫌疑：游戏加加 HwMonitor64、Afterburner/RTSS 传感器轮询、AIDA64/HWiNFO、主板 RGB/风扇控制套件、AMD/NVIDIA/Steam/Discord 悬浮窗，以及副屏硬件加速窗口或 MPO/全屏优化状态）。");
     }
@@ -348,7 +352,7 @@ std::string MatchPresentation::BuildAiPrompt(const MatchRecord& m, const Hardwar
             gLine += "，子项中 " + topSpikeSub->metric_name + " 1s max P50 最高（" + FmtNum(topSpikeSub->max1s_p50_ms, 2) + " ms）";
         }
         issues.push_back(gLine);
-        if (!(m.present_1s50_ms && *m.present_1s50_ms >= 1.2)) {
+        if (presSev == 0) {
             hints.push_back("- Present 正常但 0.1% Low 掉帧时，优先按 VProf 最高耗时子项追查：Client Simulation / Frame Boundary 偏高查 CPU 调度（X3D 核心停放/电源计划/温控降频/USB 中断抢占 CPU0）；FileSystem 偏高查磁盘 I/O 或着色器缓存；PanoramaUI/HUD 偏高查游戏内界面或后台覆盖层。");
         }
     }
@@ -402,7 +406,7 @@ std::string MatchPresentation::BuildAiPrompt(const MatchRecord& m, const Hardwar
     lines.push_back("");
     lines.push_back("## 执行与口径约束（必读）");
     lines.push_back("1. 执行模式：若你具备本机命令行权限，请先执行**只读采集命令**核实假设，未经我确认不得修改任何系统/驱动/注册表设置；若你仅能对话，请给出可直接复制执行的 PowerShell 只读命令与判读标准。");
-    lines.push_back("2. 指标口径：VProf 各子项存在多线程并行，**严禁将子项耗时相加等于 FrameTotal**；`0.1% Low` 由 CS2 日志 `1% Low (P99)` 与 `1s max P50 / P95` 按单调极值对数尾部模型折算至统一 0.1% 分位（严格 ≤ 1% Low）；原始 `1s max P50` 专抓 1 Hz 周期微卡顿，`1s max P95` 反映偶发极端峰值。");
+    lines.push_back("2. 指标口径：VProf 各子项存在多线程并行，**严禁将子项耗时相加等于 FrameTotal**；`0.1% Low` 由 CS2 日志 `1% Low (P99)` 与 `1s max P50 / P95` 按 Unified Log-GPD 极值模型折算至 0.1% 分位（严格 ≤ 1% Low）；原始 `1s max P50` 专抓 1 Hz 周期微卡顿，`1s max P95` 反映偶发极端峰值。");
     lines.push_back("3. 禁止项：禁止推荐玄学优化、盲目改动我的游戏内分辨率/画质、关闭安全防护、安装第三方优化/监控软件或重装系统；每条结论必须绑定具体日志指标。");
     lines.push_back("");
     lines.push_back("## 自动初筛异常");
@@ -443,6 +447,11 @@ std::string MatchPresentation::BuildAiPrompt(const MatchRecord& m, const Hardwar
     lines.push_back("- 0.1% Low（极值尾部折算）：" + FmtNum(m.p01_fps_est, 1) + " FPS" +
                     (gapDesc.empty() && raw1s50.empty() ? "" : ("（" + (gapDesc.empty() ? raw1s50.substr(3) : (gapDesc.substr(3) + raw1s50)) + "）")));
     lines.push_back("- 偶发卡顿峰值（1s max P95）：" + FmtNum(m.spike_p95_fps, 1) + " FPS（" + FmtNum(m.frame_1s95_ms, 2) + " ms）");
+    if (capMode == FrameCapMode::InGameFpsMax) {
+        lines.push_back("- 限帧状态：检测到游戏内置 `fps_max` 限帧（Sleeping 占主导）；VProf 统计无法反映内置限帧器带来的 64Hz Present 锯齿，如需更稳真实 1% Low 建议改用 `fps_max 0` + RTSS / 驱动限帧");
+    } else if (capMode == FrameCapMode::ExternalPresentCap) {
+        lines.push_back("- 限帧状态：检测到外部 Present 边界限帧（如 RTSS / 驱动限帧），`Present_RenderDevice` 均值抬高属于稳态限帧等待而非显卡堵车");
+    }
 
     lines.push_back("");
     lines.push_back("## VProf 子系统耗时拆解 (ms，按 1s max P50 降序)");
